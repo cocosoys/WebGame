@@ -281,9 +281,15 @@ public final class WebGameDataBootstrap {
 
     /**
      * YAML 模式的 eagler-clients 主键迁移：旧表以字符串业务 id 为根键，这里改成 1..N 自增数字。
-     * 数字 id 直接作为页面与 WS 路由；若历史数据里残留 route_id 列，一并删除。
+     * 数字 id 直接作为页面与 WS 路由。
      *
-     * <p>新库/已迁移库只清掉 route_id；name 留空时由 WebGameClientServiceImpl 从制品回填。</p>
+     * <p><b>关键：旧标识必须转成别名，不能直接丢。</b>历史上一版把 {@code id=1.12.2} /
+     * {@code route_id=1.12.2} 这类对外地址直接删掉，结果所有旧书签、旧选择页缓存、
+     * 外部贴出去的链接全部指向不存在的路径，WS 侧只剩 404，玩家看到的是
+     * “Handshake timed out”。所以每次收敛标识时，旧值都写进 {@code aliases}
+     * （别名与 id 等价，页面与 WS 子路径都认），并打印 {@code 旧 → 新} 映射便于回溯。</p>
+     *
+     * <p>重排按 {@code order} 稳定排序，避免“迁移一次顺序变一次”。</p>
      */
     private static void migrateEaglerClients(File dataDir, WebGame plugin) {
         File file = new File(dataDir, "eagler-clients.yml");
@@ -316,14 +322,24 @@ public final class WebGameDataBootstrap {
             }
             if (!rebuild) {
                 if (dropRoute) {
+                    // 只删列不搬数据等于又一次“删了但没同步”：先把 route_id 值并入别名
+                    int moved = 0;
                     for (String key : root.getKeys(false)) {
                         ConfigurationSection row = root.getConfigurationSection(key);
-                        if (row != null) {
-                            row.set("route_id", null);
+                        if (row == null || !row.contains("route_id")) {
+                            continue;
+                        }
+                        String legacy = String.valueOf(row.get("route_id", ""));
+                        row.set("aliases", mergeAliases(String.valueOf(row.get("aliases", "")),
+                                String.valueOf(row.get("id", key)), legacy));
+                        row.set("route_id", null);
+                        if (!legacy.trim().isEmpty()) {
+                            moved++;
                         }
                     }
                     cfg.save(file);
-                    plugin.getLogger().info("eagler-clients 已移除 route_id，统一使用自增 id 作为路由");
+                    plugin.getLogger().info("eagler-clients 已移除 route_id，并把它并入 aliases（"
+                            + moved + " 条），旧路由地址继续可用");
                 }
                 return;
             }
@@ -335,26 +351,76 @@ public final class WebGameDataBootstrap {
                     rows.add(row);
                 }
             }
+            // 按 order 排序（无 order 视为末尾），相同 order 保持原顺序：迁移不能改变展示次序
+            rows.sort((a, b) -> {
+                int oa = a.contains("order") ? a.getInt("order", Integer.MAX_VALUE) : Integer.MAX_VALUE;
+                int ob = b.contains("order") ? b.getInt("order", Integer.MAX_VALUE) : Integer.MAX_VALUE;
+                return Integer.compare(oa, ob);
+            });
             cfg.set("eagler-clients", null);
             ConfigurationSection next = cfg.createSection("eagler-clients");
             int seq = 0;
-            for (int i = 0; i < rows.size(); i++) {
-                ConfigurationSection old = rows.get(i);
+            StringBuilder mapping = new StringBuilder();
+            for (ConfigurationSection old : rows) {
                 seq++;
                 ConfigurationSection row = next.createSection(String.valueOf(seq));
                 for (String field : old.getKeys(false)) {
-                    if ("id".equals(field) || "route_id".equals(field)) {
+                    if ("id".equals(field) || "route_id".equals(field) || "aliases".equals(field)) {
                         continue;
                     }
                     row.set(field, old.get(field));
                 }
                 row.set("id", seq);
+                // 旧 id / 旧 route_id 一律落成别名，让老地址继续能进游戏
+                String aliases = mergeAliases(String.valueOf(old.get("aliases", "")),
+                        String.valueOf(seq),
+                        String.valueOf(old.get("id", "")),
+                        String.valueOf(old.get("route_id", "")));
+                row.set("aliases", aliases);
+                if (mapping.length() > 0) {
+                    mapping.append(", ");
+                }
+                mapping.append(old.get("id", "?")).append(" -> ").append(seq);
             }
             cfg.save(file);
-            plugin.getLogger().info("eagler-clients 已迁移为 AUTO 数字主键（" + seq + " 条，id 即路由）");
+            plugin.getLogger().info("eagler-clients 已迁移为 AUTO 数字主键（" + seq + " 条，id 即路由）：" + mapping);
         } catch (Throwable t) {
             plugin.getLogger().warning("eagler-clients 主键迁移失败: " + t.getMessage());
         }
+    }
+
+    /**
+     * 合并别名：逗号分隔、去重、去掉空白；与自身 id 相同的值跳过（它本身就是路由）。
+     *
+     * <p>旧数字 id 也要保留：迁移后 id 可能从 2 变成 5，`/eagler/2/` 这种老地址
+     * 只有落成别名才还能进得去。</p>
+     *
+     * @param existing  现有别名串
+     * @param selfId    这一行迁移后的新 id
+     * @param candidates 待并入的旧标识，可含 null / 空串
+     */
+    private static String mergeAliases(String existing, String selfId, String... candidates) {
+        List<String> out = new ArrayList<>();
+        for (String part : String.valueOf(existing == null ? "" : existing).split("[,，]")) {
+            addAlias(out, part, selfId);
+        }
+        if (candidates != null) {
+            for (String c : candidates) {
+                addAlias(out, c, selfId);
+            }
+        }
+        return String.join(",", out);
+    }
+
+    private static void addAlias(List<String> out, String raw, String selfId) {
+        if (raw == null) {
+            return;
+        }
+        String v = raw.trim();
+        if (v.isEmpty() || v.equals(selfId) || out.contains(v)) {
+            return;
+        }
+        out.add(v);
     }
 
 

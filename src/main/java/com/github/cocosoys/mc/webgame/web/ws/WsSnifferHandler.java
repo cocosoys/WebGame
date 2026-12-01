@@ -164,9 +164,16 @@ public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
             return;
         }
         if (!clientId.equals(requested)) {
-            warnOnce("fallback:" + requested + "->" + clientId, Level.WARNING,
-                    "Eagler 握手版本回退：请求 id=" + requested + "（页面可能来自浏览器缓存或已退役的版本地址）"
-                            + " 实际使用 id=" + clientId + " path=" + path + " referer=" + referer);
+            if (gateway.isKnownClientReference(requested)) {
+                // 别名归一化（1.12.2 / 1122 → 1）：数据里登记过的旧地址，属于正常路径
+                LOG.log(Level.INFO, "Eagler 握手按别名归一化：请求 " + requested + " -> 使用 " + clientId
+                        + " path=" + path + " referer=" + referer);
+            } else {
+                warnOnce("fallback:" + requested + "->" + clientId, Level.WARNING,
+                        "Eagler 握手版本回退：请求 id=" + requested + "（页面可能来自浏览器缓存或已退役的版本地址，"
+                                + "数据里没有这条记录）实际使用 id=" + clientId
+                                + " path=" + path + " referer=" + referer);
+            }
         }
         takeOverEagler(ctx, clientId);
     }

@@ -55,6 +55,14 @@ public interface WebGameClientService {
      */
     String admit(String id);
 
+    /**
+     * 该标识是否已被登记（数字 id 或任一声明的别名）。
+     *
+     * <p>用于把“别名归一化”（数据里登记的旧地址，正常）与“未知/退役版本回退”
+     * （浏览器里躺着早已删除的地址，需要 WARN）分开，避免日志长期被正常路径刷屏。</p>
+     */
+    boolean isKnownRef(String ref);
+
     /** 是否允许玩家自行选择版本。 */
     boolean allowPlayerSelect();
 

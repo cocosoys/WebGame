@@ -62,6 +62,16 @@ public final class WsGateway {
     public interface ClientGate {
         /** @return 实际使用的版本 id；{@code null} = 拒绝接管（交给下游按普通 HTTP 处理） */
         String admit(String clientId);
+
+        /**
+         * 这个请求标识是否是<b>已知</b>的引用（id 或别名）。
+         *
+         * <p>用来区分两件完全不同的事：别名归一化（{@code 1.12.2 → 1}，正常，INFO）
+         * 与未知/退役版本回退（说明浏览器里躺着早已删除的旧地址，WARN）。</p>
+         */
+        default boolean isKnownReference(String clientId) {
+            return true;
+        }
     }
 
     private static final AtomicInteger GROUP_SEQ = new AtomicInteger();
@@ -195,6 +205,19 @@ public final class WsGateway {
             plugin.getLogger().log(java.util.logging.Level.WARNING,
                     "客户端版本准入判定异常，按请求版本继续 id=" + clientId + ": " + t);
             return clientId;
+        }
+    }
+
+    /** 请求里的版本标识是否已被登记（id 或别名）；无准入回调时一律视为已知。 */
+    public boolean isKnownClientReference(String clientId) {
+        ClientGate gate = clientGate;
+        if (gate == null) {
+            return true;
+        }
+        try {
+            return gate.isKnownReference(clientId);
+        } catch (Throwable t) {
+            return false;
         }
     }
 

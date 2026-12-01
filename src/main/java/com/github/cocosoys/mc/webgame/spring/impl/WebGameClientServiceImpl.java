@@ -299,6 +299,18 @@ public class WebGameClientServiceImpl implements WebGameClientService {
     }
 
     @Override
+    public boolean isKnownRef(String ref) {
+        if (ref == null || ref.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            return byRef(ref.trim()) != null;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    @Override
     public boolean allowPlayerSelect() {
         return plugin.getWebGameConfig() == null
                 || plugin.getWebGameConfig().isEaglerAllowPlayerSelect();

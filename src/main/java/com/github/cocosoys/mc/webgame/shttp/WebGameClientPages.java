@@ -81,8 +81,19 @@ public final class WebGameClientPages {
             // 比 404 更让人摸不着头脑。这里登记一张说明页，把原因和出口写清楚。
             String blocked = blockedReason(v, allowSelect, defaultId);
             if (blocked != null) {
-                registerPage(pages, entry, buildNoticePage("该客户端版本当前不可进入",
-                        blocked + "\n\nWS 握手同样会被拒绝（服务端会记一条 WARN）。", allowSelect));
+                String notice = buildNoticePage("该客户端版本当前不可进入",
+                        blocked + "\n\nWS 握手同样会被拒绝（服务端会记一条 WARN）。", allowSelect);
+                registerPage(pages, entry, notice);
+                // 停用版本的别名也要有出口：否则 /eagler/1122/ 这类地址会掉进 SOYS 的
+                // SPA 回退，返回一张 200 的空后台页面（实测 10027 B），比 404 更莫名其妙。
+                for (String alias : safeAliases(v)) {
+                    String name = alias == null ? "" : alias.trim();
+                    if (name.isEmpty() || name.indexOf('/') >= 0 || knownNames.contains(name)) {
+                        continue;
+                    }
+                    knownNames.add(name);
+                    registerPage(pages, pagePath + name + "/", notice);
+                }
                 continue;
             }
             if (ClientVersion.isUrl(v.getPath())) {
@@ -125,19 +136,16 @@ public final class WebGameClientPages {
             }
             // 别名路径（/eagler/1122/ 之类）也必须能进：以前只有 WS 侧认别名，
             // HTTP 侧直接 404，玩家点到的就是一个死链。
-            if (v.getAliases() != null) {
-                for (String alias : v.getAliases()) {
-                    if (alias == null || alias.trim().isEmpty()) {
-                        continue;
-                    }
-                    String name = alias.trim();
-                    if (name.indexOf('/') >= 0 || name.equals(id) || knownNames.contains(name)) {
-                        continue;
-                    }
-                    knownNames.add(name);
-                    registerPage(pages, pagePath + name + "/",
-                            buildRedirectPage(defaultEntry(id)));
+            for (String alias : safeAliases(v)) {
+                if (alias == null || alias.trim().isEmpty()) {
+                    continue;
                 }
+                String name = alias.trim();
+                if (name.indexOf('/') >= 0 || name.equals(id) || knownNames.contains(name)) {
+                    continue;
+                }
+                knownNames.add(name);
+                registerPage(pages, pagePath + name + "/", buildRedirectPage(defaultEntry(id)));
             }
         }
 
@@ -222,6 +230,16 @@ public final class WebGameClientPages {
             return clientService.isServable(id.trim());
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    /** 别名列表（防御式：实体/数据异常不应让整个发布流程中断）。 */
+    private List<String> safeAliases(ClientVersion v) {
+        try {
+            List<String> list = v.getAliases();
+            return list == null ? java.util.Collections.emptyList() : list;
+        } catch (Throwable t) {
+            return java.util.Collections.emptyList();
         }
     }
 

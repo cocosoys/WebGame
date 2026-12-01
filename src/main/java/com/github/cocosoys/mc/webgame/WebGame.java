@@ -139,7 +139,17 @@ public final class WebGame extends JavaPlugin implements Listener {
             clientPages = new WebGameClientPages(this, clientService);
             if (wsGateway != null) {
                 wsGateway.setBuiltinClientId(clientService.builtinId());
-                wsGateway.setClientGate(clientService::admit);
+                wsGateway.setClientGate(new WsGateway.ClientGate() {
+                    @Override
+                    public String admit(String clientId) {
+                        return clientService.admit(clientId);
+                    }
+
+                    @Override
+                    public boolean isKnownReference(String clientId) {
+                        return clientService.isKnownRef(clientId);
+                    }
+                });
             }
         } catch (Throwable t) {
             getLogger().severe("WebGame 客户端版本初始化失败：");
