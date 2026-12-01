@@ -9,6 +9,7 @@ import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestBody;
 import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestMapping;
 import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestParam;
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
+import com.github.cocosoys.mc.soyshttpovermc.web.ApiRequestContext;
 import com.github.cocosoys.mc.webgame.web.cloud.CloudPlayService;
 
 import java.util.LinkedHashMap;
@@ -59,7 +60,28 @@ public class WebGameCloudSessionController {
         String pool = str(payload.get("pool"));
         // ticket：玩家从 /cloud/auto/（唯一入口）进来时带票据；此时 clientId/alias/pool 都被忽略
         String ticket = str(payload.get("ticket"));
-        return playService.start(clientId, player, token, alias, pool, ticket);
+        return playService.start(clientId, player, token, alias, pool, ticket, callerIp());
+    }
+
+    /**
+     * 本次请求的真实来源 IP（占用这台云机的用户），拿不到就返回空串。
+     *
+     * <p>用 SOYS 框架自己的请求上下文，不再自己解析头：{@code ApiRequestContext.getIp()} 已由
+     * {@code SocketSniffer} 在进站时填好（{@code trust-proxy: true} 时取 {@code X-Forwarded-For}
+     * 首个），所以浏览器挂在反代后面也能拿到真玩家地址。</p>
+     */
+    private static String callerIp() {
+        try {
+            ApiRequestContext ctx = ApiRequestContext.current();
+            if (ctx == null) {
+                return "";
+            }
+            String ip = ctx.getIp();
+            return ip == null ? "" : ip.trim();
+        } catch (Throwable ignored) {
+            // 上下文只在 HTTP 线程里 bind；从别处调用时拿不到不是错误
+            return "";
+        }
     }
 
     /** 会话状态：包装页靠它判断何时跳回选择页。 */

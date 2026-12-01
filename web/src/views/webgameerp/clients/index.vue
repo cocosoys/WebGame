@@ -68,15 +68,9 @@
           <el-tag v-if="scope.row.missing" size="mini" type="danger" style="margin-left: 6px">缺失</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" width="250">
+      <el-table-column label="操作" align="center" width="200">
         <template slot-scope="scope">
           <el-button type="text" size="mini" @click="openEdit(scope.row)">编辑</el-button>
-          <el-button
-            type="text"
-            size="mini"
-            :disabled="scope.row.defaultVersion || !scope.row.enabled || scope.row.missing"
-            @click="handleSetDefault(scope.row)"
-          >设为默认</el-button>
           <el-button type="text" size="mini" @click="openPage(scope.row)">打开页面</el-button>
           <el-button
             v-if="scope.row.source !== 'builtin'"
@@ -96,8 +90,13 @@
       :close-on-click-modal="false"
     >
       <el-form ref="editForm" :model="editForm" label-width="100px" size="small">
-        <el-form-item label="客户端 id" required>
-          <el-input v-model="editForm.id" maxlength="32" :disabled="editEditing" placeholder="如 1.8.9（同时作为 /eagler/<id>/ 路径）" />
+        <el-form-item label="客户端名称" required>
+          <el-input
+            v-model="editForm.name"
+            maxlength="80"
+            show-word-limit
+            placeholder="如 1.8.9 经典版"
+          />
         </el-form-item>
         <el-form-item label="别名">
           <el-input
@@ -146,7 +145,6 @@ import {
   listClients,
   clientImpact,
   setClientEnabled,
-  setDefaultClient,
   deleteClient,
   reorderClients,
   setClientAllowSelect,
@@ -157,7 +155,7 @@ import {
 import Sortable from 'sortablejs'
 
 const emptyEditForm = () => ({
-  id: '',
+  name: '',
   aliasesText: '',
   packageId: '',
   enabled: true,
@@ -178,6 +176,7 @@ export default {
       editVisible: false,
       editEditing: false,
       editSaving: false,
+      editId: '',
       editForm: emptyEditForm()
     }
   },
@@ -279,14 +278,18 @@ export default {
     },
     openCreate() {
       this.editEditing = false
+      this.editId = ''
       this.editForm = emptyEditForm()
-      this.editForm.packageId = (this.eaglerPackages.find(p => p.enabled) || {}).id || ''
+      const pkg = this.eaglerPackages.find(p => p.enabled) || {}
+      this.editForm.packageId = pkg.id || ''
+      this.editForm.name = pkg.name || ''
       this.editVisible = true
     },
     openEdit(row) {
       this.editEditing = true
+      this.editId = row.id
       this.editForm = {
-        id: row.id,
+        name: row.name,
         aliasesText: (row.aliases || []).join(', '),
         packageId: row.packageId || '',
         enabled: row.enabled,
@@ -296,8 +299,9 @@ export default {
     },
     async submitEdit() {
       const creating = !this.editEditing
-      if (creating && !/^[A-Za-z0-9_.-]{1,32}$/.test(this.editForm.id)) {
-        this.$message.error('客户端 id 只能包含字母、数字、下划线、点、短横线（1-32 位）')
+      const name = (this.editForm.name || '').trim()
+      if (!name) {
+        this.$message.error('请填写客户端名称')
         return
       }
       if (!this.editForm.packageId) {
@@ -307,7 +311,7 @@ export default {
       this.editSaving = true
       try {
         const payload = {
-          id: this.editForm.id,
+          name,
           aliases: (this.editForm.aliasesText || '')
             .split(/[,，]+/)
             .map(s => s.trim())
@@ -317,7 +321,7 @@ export default {
         }
         const res = creating
           ? await createClient(payload)
-          : await updateClient(this.editForm.id, payload)
+          : await updateClient(this.editId, payload)
         this.$modal.msgSuccess(res.msg || '已保存')
         this.editVisible = false
         this.getList()
@@ -337,7 +341,7 @@ export default {
           return
         }
         this.$confirm(
-          `当前有 ${total} 个玩家正在使用 ${row.id} 客户端，关闭后将强制断开这些连接，是否继续？`,
+          `当前有 ${total} 个玩家正在使用「${row.name}」客户端，关闭后将强制断开这些连接，是否继续？`,
           '关闭 eagler 客户端',
           { type: 'warning', confirmButtonText: '关闭并断开', cancelButtonText: '取消' }
         ).then(() => {
@@ -357,15 +361,9 @@ export default {
         row.enabled = !enabled
       })
     },
-    handleSetDefault(row) {
-      setDefaultClient(row.id).then(res => {
-        this.$modal.msgSuccess(res.msg || '已设为默认')
-        this.getList()
-      })
-    },
     handleDelete(row) {
       this.$confirm(
-        `确认删除 eagler 客户端 ${row.id}？正在使用它的玩家将被断开。`,
+        `确认删除 eagler 客户端「${row.name}」？正在使用它的玩家将被断开。`,
         '删除确认',
         { type: 'warning' }
       ).then(() => {

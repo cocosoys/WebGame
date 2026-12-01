@@ -197,6 +197,10 @@ public class CloudClientServiceImpl implements CloudClientService {
             if (body != null && body.containsKey("aliases")) {
                 c.setAliases(aliasOut);
             }
+            String pkgErr = validatePackageReference(c.getPackageId());
+            if (pkgErr != null) {
+                return AjaxResult.error(pkgErr);
+            }
             c.setOrder(maxOrder() + 1);
             c.setSource(deriveSource(c));
             c.setMissing(!entryExists(c));
@@ -241,6 +245,10 @@ public class CloudClientServiceImpl implements CloudClientService {
             applyBody(c, body);
             if (hasAliases) {
                 c.setAliases(aliasOut);
+            }
+            String pkgErr = validatePackageReference(c.getPackageId());
+            if (pkgErr != null) {
+                return AjaxResult.error(pkgErr);
             }
             if (c.getPath().isEmpty()) {
                 return AjaxResult.error("请填写设备 IP 与端口");
@@ -1477,6 +1485,20 @@ public class CloudClientServiceImpl implements CloudClientService {
         if (tls != null) {
             c.setTls(tls);
         }
+        // 期望客户端包：ERP 新增/编辑可以直接绑定制品库，避免创建后再手工下发。
+        if (body.containsKey("packageId")) {
+            c.setPackageId(str(body.get("packageId")).trim());
+        }
+        // 设备证书 PEM：正常由 cloud-stream 上报自动写入；这里允许管理员在新增/迁移时
+        // 先粘贴证书，服务端仍会按 PEM 实算指纹并校验上报的 SHA-256。
+        if (body.containsKey("tlsCertPem")) {
+            String pem = str(body.get("tlsCertPem")).trim();
+            if (pem.isEmpty()) {
+                clearTlsCert(c);
+            } else {
+                applyTlsCert(c, pem, str(body.get("tlsCertSha256")));
+            }
+        }
         // 入口地址不再落盘，完全由 ip/port/tls 拼出
         c.setPath(c.pageUrl());
     }
@@ -1526,6 +1548,28 @@ public class CloudClientServiceImpl implements CloudClientService {
                 }
             }
             out.add(n);
+        }
+        return null;
+    }
+
+    /** 包引用校验：空 = 允许“不自动更新”；非空必须是可用的云游戏客户端包。 */
+    private String validatePackageReference(String packageId) {
+        String id = packageId == null ? "" : packageId.trim();
+        if (id.isEmpty()) {
+            return null;
+        }
+        if (packageService == null) {
+            return "客户端包服务未就绪，无法绑定 package_id=" + id;
+        }
+        com.github.cocosoys.mc.webgame.spring.entity.ClientPackage pkg = packageService.find(id);
+        if (pkg == null) {
+            return "客户端包不存在：" + id;
+        }
+        if (!pkg.isCloud()) {
+            return "制品 " + id + " 不是云游戏客户端包";
+        }
+        if (!pkg.isEnabled()) {
+            return "客户端包 " + id + " 已停用，不能绑定";
         }
         return null;
     }

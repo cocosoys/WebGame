@@ -46,8 +46,10 @@ if (!moduleKey) {
 }
 // MCERP 契约 erpModuleRoot（= "/" + NameSafe.path(identifier)）与服务端菜单 component 同源；
 // 缺失时按 NameSafe + 小写回退。
+// 尾部斜杠必须归一：menuAdapter.pickModuleTree 是 path === moduleRoot 的严格比较，
+// 契约若下发 "/webgameerp/"，整棵模块子树裁不出来（表现为菜单点开白屏、侧边栏空）。
 const moduleRoot = ctx.erpModuleRoot
-  ? (ctx.erpModuleRoot.startsWith('/') ? ctx.erpModuleRoot : '/' + ctx.erpModuleRoot)
+  ? (ctx.erpModuleRoot.startsWith('/') ? ctx.erpModuleRoot : '/' + ctx.erpModuleRoot).replace(/\/+$/, '')
   : '/' + moduleKey
 
 const apiBaseURL = ctx.apiFullPrefix

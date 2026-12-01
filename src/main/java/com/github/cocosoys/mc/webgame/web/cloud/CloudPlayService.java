@@ -137,6 +137,17 @@ public final class CloudPlayService {
      */
     public AjaxResult start(String clientId, String player, String token, String alias, String pool,
                             String ticket) {
+        return start(clientId, player, token, alias, pool, ticket, "");
+    }
+
+    /**
+     * 开始一次会话（带上"点开这台机器的人"的 IP）。
+     *
+     * @param ownerIp 浏览器请求的源地址（SOYS {@code ApiRequestContext.getIp()}）。只用于
+     *                审计/会话监控展示，不参与任何鉴权或进服判定；空串表示没拿到上下文
+     */
+    public AjaxResult start(String clientId, String player, String token, String alias, String pool,
+                            String ticket, String ownerIp) {
         String name = player == null ? "" : player.trim();
         if (!PLAYER_RE.matcher(name).matches()) {
             return AjaxResult.error("游戏名称不合法：3–16 位字母/数字/下划线");
@@ -219,6 +230,12 @@ public final class CloudPlayService {
         if (c.getIp().isEmpty() || c.getPort() <= 0) {
             return AjaxResult.error("该客户端尚未上报设备地址");
         }
+        // 直播同端口转播走 JVM 默认 HttpsURLConnection，必须先把设备自己的证书写进
+        // 独立 truststore；否则第一跳就是 PKIX 502。这里在起会话前做，失败直接报可读原因。
+        String trustError = ensureLiveTrust(c);
+        if (!trustError.isEmpty()) {
+            return AjaxResult.error(trustError);
+        }
 
         String busySession = slots.get(c.getId());
         if (busySession != null) {
@@ -251,6 +268,7 @@ public final class CloudPlayService {
         s.stage = Session.STAGE_WORKSPACE;
         s.pool = wantPool;
         s.liveSeg = randomSeg();
+        s.ownerIp = ownerIp == null ? "" : ownerIp.trim();
         s.createdAt = System.currentTimeMillis();
         s.lastHeartbeatAt = s.createdAt;
         sessions.put(sessionId, s);
@@ -311,6 +329,8 @@ public final class CloudPlayService {
             data.put("clientName", c.getName());
             data.put("player", name);
             data.put("pool", wantPool);
+            // 用户 IP：谁在浏览器这边点开的这台机器（不是云机地址）
+            data.put("ownerIp", s.getOwnerIp());
             // 唯一入口的包装页停在 /cloud/auto/play/ 上；池入口停在池名上
             data.put("playUrl", byTicket
                     ? autoPlayUrl(sessionId)
@@ -513,6 +533,8 @@ public final class CloudPlayService {
         data.put("joined", s.joined);
         data.put("joinIp", s.joinIp);
         data.put("joinBrand", s.joinBrand);
+        // 用户 IP（浏览器源地址），与会话监控同一口径
+        data.put("ownerIp", s.getOwnerIp());
         data.put("minHoldSeconds", minHoldSeconds());
         long hold = minHoldSeconds() * 1000L;
         data.put("revealInMs", s.joined
@@ -796,6 +818,40 @@ public final class CloudPlayService {
             return v == null || v.trim().isEmpty() ? "JKS" : v.trim();
         } catch (Throwable t) {
             return "JKS";
+        }
+    }
+
+    /**
+     * 把当前设备上报的证书幂等写入独立 truststore。
+     *
+     * <p>只处理 HTTPS 且配置了 truststore 的设备；PEM 为空时保持旧行为（人工预置的
+     * JKS 仍可用），不阻断老设备。写入成功后立刻重装默认工厂，保证紧接着的
+     * {@code openLive()} 能用上新证书。</p>
+     */
+    private String ensureLiveTrust(CloudClient c) {
+        if (c == null || !c.isTls()) {
+            return "";
+        }
+        String store = trustStorePath();
+        if (store.isEmpty()) {
+            return "";
+        }
+        String pem = c.getTlsCertPem();
+        if (pem.isEmpty()) {
+            return "";
+        }
+        try {
+            boolean changed = CloudTrustStore.ensureCertificate(
+                    store, trustStorePassword(), trustStoreType(),
+                    "cloud" + c.getId(), pem, c.getTlsCertSha256());
+            if (changed) {
+                installDefaultHttpsTrust();
+                LOG.info("直播信任库已同步设备 " + c.getId() + " 的证书，准备开闸 " + c.getIp());
+            }
+            return "";
+        } catch (Throwable t) {
+            LOG.log(Level.WARNING, "设备 " + c.getId() + " 证书写入直播信任库失败", t);
+            return "云机证书写入直播信任库失败：" + t.getMessage();
         }
     }
 
@@ -1611,7 +1667,18 @@ public final class CloudPlayService {
         return appendToken(base, key);
     }
 
-    /** 补 {@code #token=}；已经是带片段的地址就不重复追加。 */
+    /**
+     * 补片段：{@code #token=<key>}（只有令牌，没有别的关键字）。
+     *
+     * <p><b>为什么<b>不能</b>顺手加 {@code #shared}</b>：这个前端把片段关键字当成"角色"
+     * （{@code selkies-core}：{@code if(hash==='#shared'){role=viewer; shared=true}}），
+     * 而且<b>带 token 也一样生效</b>。shared 一旦命中，客户端就按"观众"跑：
+     * 输入按共享模式接、{@code matchHostDisplay}/{@code dr,} 被直接跳过、连分辨率都不上报。
+     * 也就是说 {@code #shared} 会顺手把"能用键盘鼠标 + 能让云机跟随分辨率"这两件事一起废掉。</p>
+     *
+     * <p>所以玩家侧脚本固定是 controller：画面铺满靠包装页自己的全屏按钮 + {@code dr,}，
+     * 不靠片段关键字。</p>
+     */
     private static String appendToken(String url, String token) {
         if (url == null || url.isEmpty() || token == null || token.isEmpty() || url.contains("token=")) {
             return url;
@@ -1766,6 +1833,14 @@ public final class CloudPlayService {
         private String joinName = "";
         private String joinIp = "";
         private String joinBrand = "";
+        /**
+         * 点开这台云机的<b>用户</b>的 IP（浏览器请求的源地址，由 SOYS 请求上下文给出）。
+         *
+         * <p>与 {@link #joinIp} 是两件事：{@code joinIp} 是"谁连进了 MC"，云游戏必然是
+         * 云机自己的地址（进服判定只认它）；{@code ownerIp} 是"谁在浏览器这边占用这台机器"，
+         * 会话监控展示的是后者。为空表示请求没带上下文（旧会话 / 内部调用）。</p>
+         */
+        private String ownerIp = "";
         /** 第一次观察到游戏进程起来的时刻：启动兜底从这里开始计时。 */
         private long armAt;
         /** 页面回执「画面已载入」的时刻。 */
@@ -1783,6 +1858,11 @@ public final class CloudPlayService {
 
         public String getJoinIp() {
             return joinIp;
+        }
+
+        /** 占用这台云机的用户 IP（浏览器源地址）；未知为空串。 */
+        public String getOwnerIp() {
+            return ownerIp == null ? "" : ownerIp;
         }
 
         public String getJoinBrand() {

@@ -52,10 +52,6 @@ export function setClientEnabled(id, enabled, kick) {
   return request({ url: '/erp/clients/enabled', method: 'post', params: { id, enabled, kick } })
 }
 
-export function setDefaultClient(id) {
-  return request({ url: '/erp/clients/default', method: 'post', params: { id } })
-}
-
 export function deleteClient(id) {
   return request({ url: '/erp/clients/delete', method: 'post', params: { id } })
 }

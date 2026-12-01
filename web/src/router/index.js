@@ -9,8 +9,12 @@ import RealLayout from '@/layout'
 import EmptyLayout from '@/layout/Empty'
 import NestedRouterView from '@/layout/NestedRouterView'
 
-// wujie 子应用标记（主应用加载时注入 window.__POWERED_BY_WUJIE__）
-export const isWujie = typeof window !== 'undefined' && !!window.__POWERED_BY_WUJIE__
+// 嵌入态：wujie 子应用（__POWERED_BY_WUJIE__）或主应用 iframe（window.self !== window.top）。
+// 两种情况下外层侧边栏都由 MCERP 主应用提供，子应用一律用 EmptyLayout；
+// 若 MCERP 侧 McerpExpansion.wujie()=false（IFRAME 模式），不识别会多叠一层完整布局
+// （侧边栏 + 顶部导航）并把 /login 塞进 iframe。
+export const isWujie = typeof window !== 'undefined' &&
+  (!!window.__POWERED_BY_WUJIE__ || window.self !== window.top)
 const Layout = isWujie ? EmptyLayout : RealLayout
 
 // 模块路由根：由契约 erpModuleRoot 提供（MCERP 按 owner 插件名 NameSafe.path 派生，

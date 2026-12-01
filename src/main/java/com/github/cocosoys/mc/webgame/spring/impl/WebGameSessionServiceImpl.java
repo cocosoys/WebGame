@@ -68,8 +68,11 @@ public class WebGameSessionServiceImpl implements WebGameSessionService {
                     vo.setSessionId(s.getSessionId());
                     vo.setUsername(s.getPlayer());
                     vo.setUuid("");
-                    // 云游戏会话的"来源"是云机自己的地址（进服判定用的也是它）
-                    vo.setIp(s.getJoinIp().isEmpty() ? clientIpOf(s.getClientId()) : s.getJoinIp());
+                    // 云游戏会话：这里展示的是"点开这台机器的用户"的 IP（浏览器源地址）。
+                    // 云机自己的地址（joinIp / 设备 ip）只用于"真进服"判定，不进展示——
+                    // 玩家看到的如果是 192.168.59.130，那台机器到底是谁在用就查不出来了。
+                    // 拿不到上下文时留空（前端显示“—”），绝不回退成云机 IP。
+                    vo.setIp(s.getOwnerIp());
                     vo.setClientId(s.getClientId());
                     vo.setClientType("cloud");
                     vo.setClientName(cloudClientName(s.getClientId()));
@@ -140,19 +143,6 @@ public class WebGameSessionServiceImpl implements WebGameSessionService {
         for (CloudClient c : plugin.getCloudClientService().versions()) {
             if (clientId.equals(c.getId())) {
                 return c.getName();
-            }
-        }
-        return "";
-    }
-
-    /** 未进服时的来源 IP：用云机登记的地址，便于运维判断是哪台机器。 */
-    private String clientIpOf(String clientId) {
-        if (plugin.getCloudClientService() == null) {
-            return "";
-        }
-        for (CloudClient c : plugin.getCloudClientService().versions()) {
-            if (clientId.equals(c.getId())) {
-                return c.getIp();
             }
         }
         return "";

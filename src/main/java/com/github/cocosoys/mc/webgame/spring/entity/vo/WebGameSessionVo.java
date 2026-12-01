@@ -11,7 +11,11 @@ public class WebGameSessionVo {
     private String username;
     /** 离线 UUID（握手后才有值）。 */
     private String uuid;
-    /** 来源 IP。 */
+    /**
+     * 用户 IP：eagler 是 WSS 的 TCP 源地址，云游戏是"点开这台机器的浏览器"的源地址。
+     * <p>云游戏这里<b>不放云机地址</b>——云机 IP 只能说明是哪台机器，说明不了谁在用；
+     * 拿不到就给空串，前端显示“—”。</p>
+     */
     private String ip;
     /** 归属的客户端版本 id（/eagler/&lt;id&gt; 或 Referer 兜底）。 */
     private String clientId;

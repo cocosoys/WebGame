@@ -23,7 +23,12 @@
           <span v-else style="color: #909399">（握手未完成）</span>
         </template>
       </el-table-column>
-      <el-table-column label="IP" align="center" prop="ip" width="140" />
+      <el-table-column label="用户 IP" align="center" width="150">
+        <template slot-scope="scope">
+          <span v-if="scope.row.ip">{{ scope.row.ip }}</span>
+          <span v-else style="color: #909399">—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="客户端" align="center" width="160">
         <template slot-scope="scope">
           <el-tag

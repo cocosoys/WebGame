@@ -14,4 +14,8 @@ window.SOYS_CONTEXT = typeof __SOYS_CONTEXT__ !== 'undefined' ? __SOYS_CONTEXT__
 // HTML 资源引用改写排除列表（前缀匹配）：
 // /api 为 SOYS API 保留前缀（默认已排除）；/prod-api 为应用 API 前缀，必须显式声明，
 // 避免 index.html 中的 API 请求被改写为插件资源路径。
-window.SOYS_CONTEXT_EXCLUDES = ["/prod-api", "/api"];
+// /common 与 /soys-auth.js 是 SOYSHTTPOverMC 主插件挂在站点根路径的公共资源
+// （vue/vuex/vue-router/element-ui externals + SoysAuth 登录组件），index.html 直接引用。
+// 若不排除，ContractInjector.maybeRewriteHtml 会按 owner 把它们改写成
+// /web/plugins/WebGame/common/...、/web/plugins/WebGame/soys-auth.js → 404 → 白屏。
+window.SOYS_CONTEXT_EXCLUDES = ["/prod-api", "/api", "/common", "/soys-auth.js"];

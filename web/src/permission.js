@@ -15,13 +15,17 @@ const isWhiteList = (path) => {
   return whiteList.some(pattern => isPathMatch(pattern, path))
 }
 
-// wujie 嵌入：主应用 MCERP 已统一鉴权，子应用不做自己的登录跳转
-const isWujie = typeof window !== 'undefined' && !!window.__POWERED_BY_WUJIE__
+// 嵌入态（wujie 子应用 / 主应用 iframe）：主应用 MCERP 已统一鉴权，子应用不做自己的登录跳转。
+// 必须同时识别 iframe：MCERP 侧把 McerpExpansion.wujie() 设为 false 时走 IFRAME 模式，
+// 此时没有 __POWERED_BY_WUJIE__ 标记；不识别就会走 getToken → GetInfo → LogOut → /login
+// 的死循环，ERP 页面永远打不开（iframe 里也看不到登录页的跳转结果）。
+const isWujie = typeof window !== 'undefined' &&
+  (!!window.__POWERED_BY_WUJIE__ || window.self !== window.top)
 
 router.beforeEach((to, from, next) => {
   NProgress.start()
   if (isWujie) {
-    // wujie 模式：路由已在 constantRoutes 静态写死，主应用统一鉴权，直接放行
+    // 嵌入态：业务路由已在 constantRoutes 静态写死，主应用统一鉴权，直接放行
     next()
     return
   }
