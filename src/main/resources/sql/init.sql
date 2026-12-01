@@ -3,7 +3,8 @@
 -- 先由 WebGameDataBootstrap 直接执行一遍，再交给 SOYS AutoOps 幂等执行。
 
 CREATE TABLE IF NOT EXISTS `eagler-clients` (
-  `id` VARCHAR(64) NOT NULL,
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(255) NULL,
   `mc_versions` TEXT NULL,
   `eagler_protocol` INT NOT NULL DEFAULT 0,
   `enabled` TINYINT NOT NULL DEFAULT 1,

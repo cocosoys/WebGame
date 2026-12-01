@@ -67,6 +67,7 @@ public final class WebGameDataBootstrap {
             copyIfMissing(plugin, resource);
         }
         migrateClientPackages(dataDir, plugin);
+        migrateEaglerClients(dataDir, plugin);
 
         YamlPojo yaml = new YamlPojo();
         yaml.init(dataDir);
@@ -278,19 +279,102 @@ public final class WebGameDataBootstrap {
         }
     }
 
-    /** 已有 MySQL 表补列；重复列错误直接忽略（新库由 init.sql 直接建好）。 */
+    /**
+     * YAML 模式的 eagler-clients 主键迁移：旧表以字符串业务 id 为根键，这里改成 1..N 自增数字。
+     * 数字 id 直接作为页面与 WS 路由；若历史数据里残留 route_id 列，一并删除。
+     *
+     * <p>新库/已迁移库只清掉 route_id；name 留空时由 WebGameClientServiceImpl 从制品回填。</p>
+     */
+    private static void migrateEaglerClients(File dataDir, WebGame plugin) {
+        File file = new File(dataDir, "eagler-clients.yml");
+        if (!file.isFile()) {
+            return;
+        }
+        try {
+            YamlConfiguration cfg = YamlConfiguration.loadConfiguration(file);
+            ConfigurationSection root = cfg.getConfigurationSection("eagler-clients");
+            if (root == null) {
+                return;
+            }
+            boolean rebuild = false;
+            boolean dropRoute = false;
+            for (String key : root.getKeys(false)) {
+                ConfigurationSection row = root.getConfigurationSection(key);
+                if (row == null) {
+                    continue;
+                }
+                if (!key.matches("\\d+")) {
+                    rebuild = true;
+                }
+                String id = String.valueOf(row.get("id", ""));
+                if (!id.matches("\\d+")) {
+                    rebuild = true;
+                }
+                if (row.contains("route_id")) {
+                    dropRoute = true;
+                }
+            }
+            if (!rebuild) {
+                if (dropRoute) {
+                    for (String key : root.getKeys(false)) {
+                        ConfigurationSection row = root.getConfigurationSection(key);
+                        if (row != null) {
+                            row.set("route_id", null);
+                        }
+                    }
+                    cfg.save(file);
+                    plugin.getLogger().info("eagler-clients 已移除 route_id，统一使用自增 id 作为路由");
+                }
+                return;
+            }
+
+            List<ConfigurationSection> rows = new ArrayList<>();
+            for (String key : root.getKeys(false)) {
+                ConfigurationSection row = root.getConfigurationSection(key);
+                if (row != null) {
+                    rows.add(row);
+                }
+            }
+            cfg.set("eagler-clients", null);
+            ConfigurationSection next = cfg.createSection("eagler-clients");
+            int seq = 0;
+            for (int i = 0; i < rows.size(); i++) {
+                ConfigurationSection old = rows.get(i);
+                seq++;
+                ConfigurationSection row = next.createSection(String.valueOf(seq));
+                for (String field : old.getKeys(false)) {
+                    if ("id".equals(field) || "route_id".equals(field)) {
+                        continue;
+                    }
+                    row.set(field, old.get(field));
+                }
+                row.set("id", seq);
+            }
+            cfg.save(file);
+            plugin.getLogger().info("eagler-clients 已迁移为 AUTO 数字主键（" + seq + " 条，id 即路由）");
+        } catch (Throwable t) {
+            plugin.getLogger().warning("eagler-clients 主键迁移失败: " + t.getMessage());
+        }
+    }
+
+
+    /** 已有 MySQL 表补列；重复列或已不存在的旧列错误直接忽略（新库由 init.sql 直接建好）。 */
     private static void ensurePackageColumns(WebGame plugin, SqlBackendExecutor sql) {
         String[] sqls = {
                 "ALTER TABLE `eagler-clients` ADD COLUMN `package_id` BIGINT NULL",
                 "ALTER TABLE `eagler-clients` ADD COLUMN `aliases` TEXT NULL",
-                "ALTER TABLE `cloud-clients` ADD COLUMN `package_id` BIGINT NULL"
+                "ALTER TABLE `eagler-clients` ADD COLUMN `name` VARCHAR(255) NULL",
+                "ALTER TABLE `cloud-clients` ADD COLUMN `package_id` BIGINT NULL",
+                // 历史版本曾增加 route_id；现在 id 即路由，启动时清理旧列。
+                "ALTER TABLE `eagler-clients` DROP COLUMN `route_id`"
         };
         for (String statement : sqls) {
             try {
                 sql.execSql(statement);
             } catch (Throwable t) {
                 String msg = t.getMessage() == null ? "" : t.getMessage().toLowerCase();
-                if (!msg.contains("duplicate column") && !msg.contains("already exists")) {
+                if (!msg.contains("duplicate column") && !msg.contains("already exists")
+                        && !msg.contains("check that column") && !msg.contains("unknown column")) {
                     plugin.getLogger().warning("补列失败（可忽略，若为重复列）: " + statement + " -> " + t.getMessage());
                 }
             }
@@ -340,16 +424,16 @@ public final class WebGameDataBootstrap {
         return out;
     }
 
-    /** 内置 Eagler 客户端条目：只保留版本 id、制品引用、协议与排序。 */
+    /** 内置 Eagler 客户端条目：自增 id 落库，页面与 WS 路由直接使用该 id。 */
     public static ClientVersion builtinClient(String packageId) {
         ClientVersion v = new ClientVersion();
-        v.setId(ClientVersion.BUILTIN_ID);
+        v.setName("Eagler 1.12.2");
         v.setPackageId(packageId == null ? "" : packageId);
         List<McVersionOption> versions = new ArrayList<>();
-        McVersionOption option = McVersionOption.of(ClientVersion.BUILTIN_ID, 340);
+        McVersionOption option = McVersionOption.of(ClientVersion.BUILTIN_VERSION, 340);
         versions.add(option);
         v.setMcVersions(versions);
-        v.setMcVersionData(ClientVersion.BUILTIN_ID + "|340");
+        v.setMcVersionData(ClientVersion.BUILTIN_VERSION + "|340");
         v.setEaglerProtocol(4);
         v.setEnabled(true);
         v.setOrder(0);
@@ -361,7 +445,7 @@ public final class WebGameDataBootstrap {
         ClientPackage p = new ClientPackage();
         p.setType(ClientPackage.TYPE_EAGLER);
         p.setName("1.12.2 内置客户端包");
-        p.setVersion(ClientVersion.BUILTIN_ID);
+        p.setVersion(ClientVersion.BUILTIN_VERSION);
         p.setFile("eagler/1");
         p.setEntryPath("index.html");
         p.setSource(ClientPackage.SOURCE_BUILTIN);

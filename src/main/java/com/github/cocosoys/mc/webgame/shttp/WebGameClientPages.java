@@ -68,6 +68,11 @@ public final class WebGameClientPages {
         String rel = pagePath.startsWith("/") ? pagePath.substring(1) : pagePath;
         boolean allowSelect = clientService.allowPlayerSelect();
         String defaultId = clientService.defaultId();
+        // 已占用的路径名：所有版本 id 先占位（管理员关闭的版本不能被别名或退役跳转页顶掉）
+        Set<String> knownNames = new java.util.HashSet<>();
+        for (ClientVersion v : clientService.versions()) {
+            knownNames.add(v.getId());
+        }
         for (ClientVersion v : clientService.versions()) {
             if (!v.isEnabled() || v.isMissing()) {
                 continue;
@@ -100,7 +105,8 @@ public final class WebGameClientPages {
                     // 目录登记只覆盖 index.html，不处理 /eagler/<id>/ 尾斜杠；补一个相对跳转页。
                     // 必须用相对地址：页面本身在 /web/plugins/WebGame/eagler/<id>/，
                     // 写 "/eagler/<id>/index.html" 会跳到未登记的根路径。
-                    byte[] redirect = buildRedirectPage(INDEX_FILE)
+                    // keepQuery=true：保留 ?user= 等参数，并注入 wg_exit（结束游戏后回选择界面）。
+                    byte[] redirect = buildRedirectPage(INDEX_FILE, true)
                             .getBytes(StandardCharsets.UTF_8);
                     tag(java.util.Collections.singleton(
                             pages.registerPage(plugin, entry, redirect, TAG)));
@@ -114,6 +120,42 @@ public final class WebGameClientPages {
                 } catch (Throwable t) {
                     LOG.log(Level.WARNING, "登记客户端页面失败 " + id + ": " + t);
                 }
+            }
+            // 别名路径（/eagler/1122/ 之类）也必须能进：以前只有 WS 侧认别名，
+            // HTTP 侧直接 404，玩家点到的就是一个死链。
+            if (v.getAliases() != null) {
+                for (String alias : v.getAliases()) {
+                    if (alias == null || alias.trim().isEmpty()) {
+                        continue;
+                    }
+                    String name = alias.trim();
+                    if (name.indexOf('/') >= 0 || name.equals(id) || knownNames.contains(name)) {
+                        continue;
+                    }
+                    knownNames.add(name);
+                    registerPage(pages, pagePath + name + "/",
+                            buildRedirectPage(defaultEntry(id)));
+                }
+            }
+        }
+
+        // ===== 退役版本路径 → 当前版本过渡页 =====
+        // 书签、旧选择页缓存、别人贴的老链接都会打到 /eagler/1.12.2/ 这种已经不存在的
+        // 版本地址。以前它是 404，客户端只能自己 25 秒后报「连接超时」；这里统一登记
+        // 成跳转页，把人送回当前版本。
+        String landing = landingId(defaultId);
+        if (landing != null) {
+            int legacy = 0;
+            for (String name : legacyPaths()) {
+                if (knownNames.contains(name) || INDEX_FILE.equalsIgnoreCase(name)) {
+                    continue;
+                }
+                knownNames.add(name);
+                registerPage(pages, pagePath + name + "/", buildRedirectPage(defaultEntry(landing)));
+                legacy++;
+            }
+            if (legacy > 0) {
+                LOG.info("已登记 " + legacy + " 条退役版本跳转路径 -> " + defaultEntry(landing));
             }
         }
 
@@ -144,9 +186,54 @@ public final class WebGameClientPages {
         }
     }
 
-    private String defaultEntry(String id) {
+    private String defaultEntry(String defaultId) {
         return com.github.cocosoys.mc.webgame.config.WebGameConfig.WEB_PLUGIN_PREFIX
-                + pagePath() + id + "/";
+                + pagePath() + defaultId + "/";
+    }
+
+    /**
+     * 退役路径该跳到哪个版本：默认版本 → 内置版本 → 第一个可用版本。
+     *
+     * <p>默认版本被管理员关掉时不能让退役路径指过去，否则又是一个 404。</p>
+     */
+    private String landingId(String defaultId) {
+        if (isUsable(defaultId)) {
+            return defaultId;
+        }
+        String builtin = clientService.builtinId();
+        if (isUsable(builtin)) {
+            return builtin;
+        }
+        for (ClientVersion v : clientService.versions()) {
+            if (isUsable(v.getId())) {
+                return v.getId();
+            }
+        }
+        return null;
+    }
+
+    private boolean isUsable(String id) {
+        if (id == null || id.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            return clientService.isServable(id.trim());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 退役版本路径列表（config.yml 可覆盖，缺省见 WebGameConfig）。 */
+    private List<String> legacyPaths() {
+        try {
+            com.github.cocosoys.mc.webgame.config.WebGameConfig cfg = plugin.getWebGameConfig();
+            if (cfg != null) {
+                return cfg.getLegacyVersionPaths();
+            }
+        } catch (Throwable t) {
+            LOG.log(Level.FINE, "读取退役版本路径失败: " + t);
+        }
+        return java.util.Collections.emptyList();
     }
 
     /** 撤销本类登记的全部页面（插件停用时调用）。 */
@@ -226,7 +313,6 @@ public final class WebGameClientPages {
         int count = 0;
         for (ClientVersion v : ordered) {
             count++;
-            String id = escape(v.getId());
             String name = escape(v.getName());
             String mc = escape(v.getMcVersionText());
             boolean isDefault = v.getId().equals(defaultId);
@@ -243,7 +329,6 @@ public final class WebGameClientPages {
             if (!mc.isEmpty()) {
                 cards.append("<span>MC ").append(mc).append("</span>");
             }
-            cards.append("<span>版本 ").append(id).append("</span>");
             if (!v.getAliases().isEmpty()) {
                 cards.append("<span>别名 ").append(escape(String.join(" / ", v.getAliases()))).append("</span>");
             }
@@ -282,14 +367,39 @@ public final class WebGameClientPages {
      * @param target 完整跳转地址（可为绝对 URL 或站内路径）
      */
     private String buildRedirectPage(String target) {
+        return buildRedirectPage(target, false);
+    }
+
+    /**
+     * 跳转页。
+     *
+     * @param target     完整跳转地址（可为绝对 URL 或站内路径）
+     * @param keepQuery  是否保留当前 query 并追加 {@code wg_exit=<选择界面地址>}：
+     *                   客户端进入游戏时读 {@code ?user=} 等参数，老实现直接
+     *                   {@code location.replace("index.html")} 会把参数丢掉，导致
+     *                   名称页 ↔ 入口页死循环；顺带把“结束游戏后回哪里”注入给客户端脚本。
+     */
+    private String buildRedirectPage(String target, boolean keepQuery) {
         String href = escape(target);
+        String meta = keepQuery ? "" :
+                "<meta http-equiv=\"refresh\" content=\"0;url=" + href + "\">\n";
+        String script;
+        if (keepQuery) {
+            String exit = GameHubPages.PLAY_URL;
+            script = "<script>(function(){var q;try{q=new URLSearchParams(location.search||\"\");}"
+                    + "catch(e){q=new URLSearchParams(\"\");}"
+                    + "q.set(\"wg_exit\"," + js(exit) + ");"
+                    + "location.replace(" + js(target) + "+\"?\"+q.toString()+(location.hash||\"\"));})();</script>\n";
+        } else {
+            script = "<script>location.replace(" + js(target) + ");</script>\n";
+        }
         return "<!DOCTYPE html>\n"
                 + "<html lang=\"zh-CN\">\n<head>\n"
                 + "<meta charset=\"utf-8\">\n"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-                + "<meta http-equiv=\"refresh\" content=\"0;url=" + href + "\">\n"
+                + meta
                 + "<title>正在进入游戏</title>\n"
-                + "<script>location.replace(" + js(target) + ");</script>\n"
+                + script
                 + "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
                 + "background:#0d1220;color:#8f9bb3;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',"
                 + "'Microsoft YaHei',sans-serif;font-size:14px}a{color:#4f8cff}</style>\n"

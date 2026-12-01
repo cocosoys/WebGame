@@ -61,13 +61,6 @@ public class WebGameClientController {
         return clientService.setEnabled(id, enabled, kick);
     }
 
-    @ApiName("设置默认客户端版本")
-    @ApiPermission("webgame.erp.clients.edit")
-    @PostMapping("/default")
-    public AjaxResult setDefault(@RequestParam(name = "id", required = true) String id) {
-        return clientService.setDefault(id);
-    }
-
     @ApiName("删除客户端版本")
     @ApiPermission("webgame.erp.clients.delete")
     @PostMapping("/delete")

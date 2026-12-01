@@ -640,25 +640,96 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         return "";
     }
 
-    /** 内置 Eagler 的两份文件随 jar 发布；只在缺失时复制，不覆盖管理员替换。 */
+    /**
+     * 内置 Eagler 的两份文件随 jar 发布。
+     *
+     * <p>index.html（31 MB 第三方客户端）只在缺失时释放，绝不覆盖；而
+     * {@code eagler-bootstrap.js} 是我们自己维护的引导脚本——它承载"连接阶段提示、
+     * 失败原因、重试"这些排障逻辑，如果也沿用"存在就不覆盖"，插件升级后现场会永远
+     * 停在旧版本（今天就是这样：jar 里改了、磁盘上还是旧脚本）。所以这里按
+     * <b>内容标记</b>判断：文件里带我们自己的 bootstrap 头注释就视为可升级的自家产物，
+     * 与 jar 内容不一致时先备份再覆盖；管理员自己换过的脚本不带该标记，原样保留。</p>
+     */
     private void ensureBuiltinFiles(String id) {
         File dir = new File(packagesDir(), "eagler/" + id);
         for (String name : new String[]{"index.html", "eagler-bootstrap.js"}) {
             File target = new File(dir, name);
-            if (target.isFile()) {
-                continue;
+            boolean ours = "eagler-bootstrap.js".equals(name);
+            byte[] packaged = null;
+            if (!target.isFile() || ours) {
+                packaged = readResource("packages/eagler/1/" + name);
             }
-            try (InputStream in = plugin.getResource("packages/eagler/1/" + name)) {
-                if (in == null) {
-                    LOG.log(Level.WARNING, "jar 内缺少内置 Eagler 资源 packages/eagler/1/" + name);
+            if (target.isFile()) {
+                if (packaged == null) {
                     continue;
                 }
+                if (!isOurBootstrap(target)) {
+                    LOG.info("检测到管理员替换的 " + target.getName() + "，保留现场不覆盖");
+                    continue;
+                }
+                if (sameContent(target, packaged)) {
+                    continue;
+                }
+                try {
+                    File bak = new File(dir, name + ".bak-" + new java.text.SimpleDateFormat(
+                            "yyyyMMdd-HHmmss").format(new java.util.Date()));
+                    Files.copy(target.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    Files.write(target.toPath(), packaged);
+                    LOG.info("已升级内置引导脚本 " + target.getPath() + "（旧文件备份为 "
+                            + bak.getName() + "）");
+                } catch (Throwable t) {
+                    LOG.log(Level.WARNING, "升级引导脚本失败 " + name + ": " + t);
+                }
+                continue;
+            }
+            if (packaged == null) {
+                LOG.log(Level.WARNING, "jar 内缺少内置 Eagler 资源 packages/eagler/1/" + name);
+                continue;
+            }
+            try {
                 ensureDir(dir);
-                Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                Files.write(target.toPath(), packaged);
                 LOG.info("已释放内置 Eagler 资源 " + target.getPath());
             } catch (Throwable t) {
                 LOG.log(Level.WARNING, "释放内置 Eagler 资源失败 " + name + ": " + t);
             }
+        }
+    }
+
+    /** 读 jar 内资源为字节；缺失返回 null。 */
+    private byte[] readResource(String path) {
+        try (InputStream in = plugin.getResource(path)) {
+            if (in == null) {
+                return null;
+            }
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (Throwable t) {
+            LOG.log(Level.WARNING, "读取 jar 资源失败 " + path + ": " + t);
+            return null;
+        }
+    }
+
+    /** 磁盘上的 bootstrap 是否是我们自己发布的版本（靠头注释标记判定）。 */
+    private boolean isOurBootstrap(File f) {
+        try {
+            String head = new String(Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            return head.indexOf("WebGame auto-join bootstrap") >= 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean sameContent(File f, byte[] packaged) {
+        try {
+            return java.util.Arrays.equals(Files.readAllBytes(f.toPath()), packaged);
+        } catch (Throwable t) {
+            return false;
         }
     }
 

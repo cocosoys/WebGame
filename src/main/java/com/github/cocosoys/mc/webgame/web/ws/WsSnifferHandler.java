@@ -6,6 +6,10 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.util.ReferenceCountUtil;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * 连接嗅探器：位于 SOYSHTTPOverMC 嗅探器之前（WsGateway addFirst）。
@@ -14,12 +18,31 @@ import java.nio.charset.StandardCharsets;
  * <ul>
  *   <li>{@code GET ... Upgrade: websocket} 且路径为 WS 路径 → 接管：
  *       移除自身、插入 {@link WsFrameHandler}、重放缓冲；</li>
- *   <li>其他普通 HTTP 请求 → 放行但<b>保留自身</b>（keep-alive 连接上的后续
+ *   <li>普通 HTTP 请求 → 放行但<b>保留自身</b>（keep-alive 连接上的后续
  *       升级请求仍能被接管）；</li>
- *   <li>非 HTTP 首字节（TLS / MC 流量）→ 一次性放行并移除自身。</li>
+ *   <li>TLS ClientHello → 放行但<b>保留自身</b>：SOYS 在管道最前插入
+ *       SslHandler 就地解密，本嗅探器随后能看到解密后的 HTTP/WS 请求；</li>
+ *   <li>非 HTTP 且非 TLS（MC 流量）→ 一次性放行并移除自身。</li>
  * </ul>
  */
 public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
+
+    private static final Logger LOG = Logger.getLogger(WsSnifferHandler.class.getName());
+
+    /**
+     * 已打过 WARN 的拒绝/回退键。每个连接都会新建一个嗅探器实例，所以缓存必须
+     * 是静态的：同一个老页面反复重连时只留一条 WARN，之后降到 FINE，不刷屏。
+     */
+    private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
+
+    /** 同一键只打一次 WARN，之后降到 FINE（保留可追溯性又不淹没日志）。 */
+    private static void warnOnce(String key, Level level, String message) {
+        if (WARNED.add(key)) {
+            LOG.log(level, message);
+        } else {
+            LOG.log(Level.FINE, message);
+        }
+    }
 
     private final WsGateway gateway;
     private ByteBuf buffer;
@@ -58,8 +81,21 @@ public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
         if (len == 0) {
             return;
         }
-        // 快速预判：必须是以 GET 开头的 HTTP 请求
+        // TLS ClientHello：不能在这里放行并移除自身。SOYS 会在管道最前插入
+        // SslHandler 就地解密，之后本嗅探器位于 ssl 之后，能看到解密后的 HTTP/WS
+        // 请求；若此时移除自身，WSS 升级请求会被 SOYS 当普通 HTTP 处理（404）。
         int first = buffer.getUnsignedByte(buffer.readerIndex());
+        if (first == 0x16) {
+            // 首包只到 0x16 时先等后续字节，不能当 MC 放行并移除自身。
+            if (len < 3) {
+                return;
+            }
+            if (buffer.getUnsignedByte(buffer.readerIndex() + 1) == 0x03) {
+                passKeep(ctx);
+                return;
+            }
+        }
+        // 快速预判：必须是以 GET 开头的 HTTP 请求
         if (first != 'G' && first != 'P' && first != 'H' && first != 'D' && first != 'O' && first != 'C' && first != 'T') {
             releaseAndRemove(ctx);
             return;
@@ -105,21 +141,32 @@ public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
                 referer = value;
             }
         }
+        String wsPath = gateway.getWsPath();
+        boolean pathMatch = path != null && (path.equals(wsPath) || path.startsWith(wsPath + "/"));
         if (!isGet || !upgradeWs || path == null) {
             passKeep(ctx);
             return;
         }
-        String wsPath = gateway.getWsPath();
-        boolean pathMatch = path.equals(wsPath) || path.startsWith(wsPath + "/");
         if (!pathMatch) {
             passKeep(ctx);
             return;
         }
-        String clientId = resolveClientId(path, wsPath, referer);
-        if (!gateway.isClientAllowed(clientId)) {
-            // 版本不存在或已被管理员关闭：不接管，交给下游按普通 HTTP 处理
+        String requested = resolveClientId(path, wsPath, referer);
+        String clientId = gateway.admitClient(requested);
+        if (clientId == null) {
+            // 管理员关闭了该版本或客户端文件缺失：不接管，交给下游按普通 HTTP 处理。
+            // 必须留痕，否则客户端只会在 25 秒后自己报「连接超时」，服务端毫无线索。
+            warnOnce("refuse:" + requested, Level.WARNING,
+                    "Eagler 握手被网关拒绝（版本已关闭或文件缺失）：id=" + requested
+                            + " path=" + path + " referer=" + referer
+                            + " -> 该请求按普通 HTTP 处理，客户端会看到 404/握手失败");
             passKeep(ctx);
             return;
+        }
+        if (!clientId.equals(requested)) {
+            warnOnce("fallback:" + requested + "->" + clientId, Level.WARNING,
+                    "Eagler 握手版本回退：请求 id=" + requested + "（页面可能来自浏览器缓存或已退役的版本地址）"
+                            + " 实际使用 id=" + clientId + " path=" + path + " referer=" + referer);
         }
         takeOverEagler(ctx, clientId);
     }
@@ -171,10 +218,13 @@ public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
     }
 
     private void replay(ChannelHandlerContext ctx) {
-        ctx.pipeline().remove(this);
+        // 不能 pipeline().fireChannelRead（会从 head 重新经过 SslHandler），
+        // 也不能 next.fireChannelRead（会跳过刚插入的 WsFrameHandler）。
+        // 正确做法：先从自身 ctx 向后 fire，命中 WsFrameHandler，再移除自身。
         ByteBuf replay = buffer;
         buffer = null;
-        ctx.pipeline().fireChannelRead(replay);
+        ctx.fireChannelRead(replay);
+        ctx.pipeline().remove(this);
     }
 
     /**

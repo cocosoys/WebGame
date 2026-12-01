@@ -10,6 +10,7 @@ import java.util.List;
  */
 public class ClientVersionVo {
 
+    /** 自增数字 id（管理接口内部使用，不在新增/编辑表单展示）。 */
     private String id;
     private String name;
     /** 引用的客户端制品 id。 */

@@ -123,6 +123,37 @@ public final class WebGameConfig {
         return plugin.getConfig().getBoolean("eagler.allow-player-select", true);
     }
 
+    /**
+     * 已退役但仍可能被书签、旧页面、浏览器缓存访问的版本路径。
+     *
+     * <p>这些路径统一登记成「跳转到当前版本」的过渡页，而不是 404：客户端页面
+     * 一旦 404，玩家看到的是 {@code Handshake timed out}，根本不知道是版本没了。</p>
+     */
+    public java.util.List<String> getLegacyVersionPaths() {
+        java.util.List<String> configured =
+                plugin.getConfig().getStringList("eagler.legacy-version-paths");
+        java.util.List<String> out = new java.util.ArrayList<>();
+        java.util.List<String> source = configured == null || configured.isEmpty()
+                ? DEFAULT_LEGACY_VERSION_PATHS : configured;
+        for (String s : source) {
+            if (s == null) {
+                continue;
+            }
+            String n = s.trim();
+            // 只接受单段路径，避免手工配置写出 /eagler/a/b 这种会顶掉别的东西的条目
+            if (!n.isEmpty() && n.indexOf('/') < 0 && !out.contains(n)) {
+                out.add(n);
+            }
+        }
+        return out;
+    }
+
+    /** 默认的退役版本路径（Eagler 常见历史版本号）。 */
+    private static final java.util.List<String> DEFAULT_LEGACY_VERSION_PATHS =
+            java.util.Collections.unmodifiableList(java.util.Arrays.asList(
+                    "1.12.2", "1.12.1", "1.12", "1.11.2", "1.10.2", "1.9.4",
+                    "1.8.9", "1.8.8", "1.8", "1.7.10", "1.5.2", "1.16.5", "latest"));
+
     /** 是否允许玩家在 /cloud/ 选择页自行选择云游戏设备。 */
     public boolean isCloudAllowPlayerSelect() {
         return plugin.getConfig().getBoolean("cloud.allow-player-select", true);

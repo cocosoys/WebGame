@@ -16,6 +16,7 @@ import io.netty.handler.codec.ByteToMessageDecoder;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
@@ -41,6 +42,14 @@ public final class McLoopbackClient {
         /** 服务器要求正版验证（EncryptionRequest，offline-mode=false 场景）。 */
         void onEncryptionRequired();
 
+        /**
+         * 登录成功（已进入 PLAY）之后连接断开：服务端 stop、踢人、网络中断都走这里。
+         *
+         * <p>浏览器侧据此下发 WS close（reason 以 {@code WG_END} 开头），页面收到后回到选择界面；
+         * 没有这个回调时，浏览器会停在 "Connection Lost" 画面且 WS 仍显示打开，无法自动收尾。</p>
+         */
+        void onSessionEnd(String reason);
+
         /** 回环收到的 MC 包（已去 len 前缀，含 pktId）。由调用方转 WS 帧。 */
         void onPacket(byte[] packet);
     }
@@ -55,6 +64,10 @@ public final class McLoopbackClient {
     private volatile Channel channel;
     private volatile int compressionThreshold = -1;
     private volatile boolean loginDone = false;
+    /** 已收到 LoginSuccess（进入 PLAY）；只有 PLAY 之后的断开才算“会话结束”。 */
+    private volatile boolean playing = false;
+    /** onDisconnect / onSessionEnd 只回调一次（channelInactive 与 exceptionCaught 可能先后触发）。 */
+    private final AtomicBoolean notified = new AtomicBoolean();
 
     public McLoopbackClient(NioEventLoopGroup group, String host, int port, String username, Listener listener) {
         this.group = group;
@@ -88,16 +101,12 @@ public final class McLoopbackClient {
 
                             @Override
                             public void channelInactive(ChannelHandlerContext ctx) {
-                                if (!loginDone) {
-                                    listener.onDisconnect(null);
-                                }
+                                notifyGone(null);
                             }
 
                             @Override
                             public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-                                if (!loginDone) {
-                                    listener.onDisconnect(cause.getMessage());
-                                }
+                                notifyGone(cause == null ? null : cause.getMessage());
                                 ctx.close();
                             }
                         });
@@ -106,10 +115,26 @@ public final class McLoopbackClient {
         ChannelFuture f = b.connect(host, port);
         f.addListener(fut -> {
             if (!fut.isSuccess()) {
-                listener.onDisconnect(fut.cause() == null ? "connect failed" : String.valueOf(fut.cause().getMessage()));
+                notifyGone(fut.cause() == null ? "connect failed" : String.valueOf(fut.cause().getMessage()));
             }
         });
         channel = f.channel();
+    }
+
+    /**
+     * 连接彻底断了：登录前 → {@link Listener#onDisconnect}；进入 PLAY 后 → {@link Listener#onSessionEnd}。
+     *
+     * <p>两者都只回调一次，避免 channelInactive 与 exceptionCaught 重复通知导致上层重复下发 WS close。</p>
+     */
+    private void notifyGone(String reason) {
+        if (!notified.compareAndSet(false, true)) {
+            return;
+        }
+        if (playing) {
+            listener.onSessionEnd(reason);
+        } else {
+            listener.onDisconnect(reason);
+        }
     }
 
     // ===== 包切分解码器（处理 TCP 半包/多包合并） =====
@@ -211,18 +236,23 @@ public final class McLoopbackClient {
             case 0x00: { // Disconnect
                 String reason = p.isReadable() ? readString(p) : "Disconnected";
                 loginDone = true;
-                listener.onDisconnect(reason);
+                if (notified.compareAndSet(false, true)) {
+                    listener.onDisconnect(reason);
+                }
                 ctx.close();
                 break;
             }
             case 0x01: { // EncryptionRequest → 服务器要求正版（offline-mode=false）
                 loginDone = true;
-                listener.onEncryptionRequired();
+                if (notified.compareAndSet(false, true)) {
+                    listener.onEncryptionRequired();
+                }
                 ctx.close();
                 break;
             }
             case 0x02: { // LoginSuccess
                 loginDone = true;
+                playing = true;
                 listener.onPlay();
                 break;
             }
@@ -235,6 +265,7 @@ public final class McLoopbackClient {
             default:
                 // 未知登录包：进入 PLAY（部分服务器可能不发 LoginSuccess 顺序怪异）
                 loginDone = true;
+                playing = true;
                 listener.onPlay();
                 listener.onPacket(packet);
                 break;
@@ -282,6 +313,8 @@ public final class McLoopbackClient {
     }
 
     public void close() {
+        // 主动关闭（浏览器侧断开时由上层 cleanup 调用）：不算“会话结束”，不再回调 onSessionEnd。
+        notified.set(true);
         Channel ch = channel;
         if (ch != null && ch.isActive()) {
             ch.close();

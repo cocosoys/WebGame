@@ -47,13 +47,21 @@ public final class WsGateway {
     private final Map<String, java.util.concurrent.atomic.AtomicInteger> deviceSlots = new ConcurrentHashMap<>();
 
     /** 内置客户端版本 id：{@code /eagler}（无子路径）固定归属它。 */
-    private volatile String builtinClientId = "1.12.2";
+    private volatile String builtinClientId = "1";
     /** 客户端版本准入判定（由客户端版本服务注入；为 null 时放行）。 */
     private volatile ClientGate clientGate;
 
-    /** 客户端版本准入回调。 */
+    /**
+     * 客户端版本准入回调。
+     *
+     * <p>返回<b>真正要用的版本 id</b>，而不是布尔值：浏览器里存着的老页面会把
+     * 退役版本号（如 {@code 1.12.2}）塞进 Referer，硬拒只会让玩家看到
+     * 「握手超时」而服务端连一行日志都没有。允许回退时（返回另一个 id）
+     * 调用方负责打一条 WARN，把"谁被换成了谁"记进日志。</p>
+     */
     public interface ClientGate {
-        boolean isAllowed(String clientId);
+        /** @return 实际使用的版本 id；{@code null} = 拒绝接管（交给下游按普通 HTTP 处理） */
+        String admit(String clientId);
     }
 
     private static final AtomicInteger GROUP_SEQ = new AtomicInteger();
@@ -171,10 +179,23 @@ public final class WsGateway {
         this.clientGate = clientGate;
     }
 
-    /** 新 WS 升级是否允许（版本不存在或已关闭时拒绝）。 */
-    public boolean isClientAllowed(String clientId) {
+    /**
+     * 解析这次升级该用哪个版本：能直用就原样返回，退役/未知版本按策略回退，
+     * 明确不允许（管理员关掉、目录缺失）返回 {@code null}。
+     */
+    public String admitClient(String clientId) {
         ClientGate gate = clientGate;
-        return gate == null || gate.isAllowed(clientId);
+        if (gate == null) {
+            return clientId;
+        }
+        try {
+            return gate.admit(clientId);
+        } catch (Throwable t) {
+            // 准入判定自己炸了不能把玩家挡在门外：按请求的版本继续，日志留痕。
+            plugin.getLogger().log(java.util.logging.Level.WARNING,
+                    "客户端版本准入判定异常，按请求版本继续 id=" + clientId + ": " + t);
+            return clientId;
+        }
     }
 
     /**

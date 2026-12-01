@@ -53,6 +53,11 @@ public final class WsFrameHandler extends SimpleChannelInboundHandler<ByteBuf> {
     /** cleanup 幂等标记：exceptionCaught 与 channelInactive 可能先后触发。 */
     private boolean cleaned;
 
+    /** close reason 前缀：会话已真正结束（进过游戏）→ 网页回选择界面。 */
+    private static final String REASON_END = "WG_END ";
+    /** close reason 前缀：登录前失败/被拒 → 网页只报错、不跳转。 */
+    private static final String REASON_FAIL = "WG_FAIL ";
+
     public WsFrameHandler(WsGateway gateway, String wsPath, NioEventLoopGroup loopbackGroup, String clientId) {
         this.gateway = gateway;
         this.wsPath = wsPath;
@@ -151,7 +156,11 @@ public final class WsFrameHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
         // 消费 HTTP 头（含 \r\n\r\n），剩余即 WS 帧
         frameBuffer.skipBytes(headerEnd + 4);
-        ctx.writeAndFlush(EaglerXProtocol.build101Response(key));
+        ctx.writeAndFlush(EaglerXProtocol.build101Response(key)).addListener(f -> {
+            if (!f.isSuccess()) {
+                gateway.getPlugin().getLogger().warning("[WSS] 101 写入失败: " + f.cause());
+            }
+        });
         return true;
     }
 
@@ -340,7 +349,7 @@ public final class WsFrameHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     public void onDisconnect(String reason) {
                         String msg = reason == null ? "Disconnected" : reason;
                         gateway.getPlugin().getLogger().info("回环登录被拒 " + finalName + ": " + msg);
-                        sendWsClose(ctx, msg);
+                        sendWsClose(ctx, 1011, REASON_FAIL + msg);
                         cleanup(ctx);
                         ctx.close();
                     }
@@ -349,7 +358,23 @@ public final class WsFrameHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     public void onEncryptionRequired() {
                         gateway.getPlugin().getLogger().warning(
                                 "回环服务器要求正版验证（online-mode=true），离线登录无法完成 " + finalName);
-                        sendWsClose(ctx, "服务器要求正版登录（online-mode），请配置 offline-mode=true");
+                        sendWsClose(ctx, 1011, REASON_FAIL + "服务器要求正版登录（online-mode），请配置 offline-mode=true");
+                        cleanup(ctx);
+                        ctx.close();
+                    }
+
+                    @Override
+                    public void onSessionEnd(String reason) {
+                        if (cleaned) {
+                            return;
+                        }
+                        String msg = (reason == null || reason.trim().isEmpty())
+                                ? "你已离开服务器" : reason.trim();
+                        // 已经真正进入游戏 → WG_END，页面据此回到选择界面；否则仍按失败处理，保留现场。
+                        boolean ended = playing;
+                        gateway.getPlugin().getLogger().info("EaglerX 会话结束 user=" + finalName
+                                + " playing=" + ended + " reason=" + msg);
+                        sendWsClose(ctx, ended ? 1000 : 1011, (ended ? REASON_END : REASON_FAIL) + msg);
                         cleanup(ctx);
                         ctx.close();
                     }
@@ -382,17 +407,42 @@ public final class WsFrameHandler extends SimpleChannelInboundHandler<ByteBuf> {
         ctx.close();
     }
 
-    private void sendWsClose(ChannelHandlerContext ctx, String reason) {
+    /**
+     * WS close 帧。reason 用前缀告诉网页该做什么：
+     * <ul>
+     *   <li>{@code WG_END}：会话已经真正结束（进过游戏后被踢/服务器停服/主动断开）→ 网页回选择界面；</li>
+     *   <li>{@code WG_FAIL}：登录前就失败或被拒 → 网页只显示错误，不自动跳转，保留现场便于排查。</li>
+     * </ul>
+     */
+    private void sendWsClose(ChannelHandlerContext ctx, int code, String reason) {
         try {
-            byte[] reasonBytes = reason.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            byte[] closePayload = new byte[2 + Math.min(reasonBytes.length, 123)];
-            closePayload[0] = 0x03;
-            closePayload[1] = (byte) 0xE8; // 1000 normal
-            System.arraycopy(reasonBytes, 0, closePayload, 2, Math.min(reasonBytes.length, 123));
+            if (!ctx.channel().isActive()) {
+                return;
+            }
+            byte[] reasonBytes = utf8Cut(reason, 123);
+            byte[] closePayload = new byte[2 + reasonBytes.length];
+            closePayload[0] = (byte) ((code >> 8) & 0xFF);
+            closePayload[1] = (byte) (code & 0xFF);
+            System.arraycopy(reasonBytes, 0, closePayload, 2, reasonBytes.length);
             ctx.writeAndFlush(EaglerXProtocol.encodeFrame(EaglerXProtocol.WS_CLOSE, closePayload));
         } catch (Exception e) {
             ctx.writeAndFlush(EaglerXProtocol.encodeFrame(EaglerXProtocol.WS_CLOSE, new byte[0]));
         }
+    }
+
+    /** 按 UTF-8 边界把文本截到 max 字节以内（close reason 上限 123 字节，中文 3 字节/字）。 */
+    private static byte[] utf8Cut(String text, int max) {
+        byte[] all = (text == null ? "" : text).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (all.length <= max) {
+            return all;
+        }
+        int end = max;
+        while (end > 0 && (all[end] & 0xC0) == 0x80) {
+            end--;
+        }
+        byte[] cut = new byte[end];
+        System.arraycopy(all, 0, cut, 0, end);
+        return cut;
     }
 
     // ===== ERP 会话快照（只读 getter） =====

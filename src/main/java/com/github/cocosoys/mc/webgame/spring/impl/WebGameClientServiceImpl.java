@@ -26,8 +26,8 @@ import java.util.logging.Logger;
 /**
  * 客户端版本管理实现。
  *
- * <p>只负责“启用哪些 Eagler 入口、默认与排序”；名称、入口路径、SHA、体积等
- * 全部来自 {@code client-packages}，表 {@code eagler-clients} 不再复制这些列。</p>
+ * <p>本表维护名称、启用与排序；路径、来源、SHA、体积等仍来自
+ * {@code client-packages}。自增 id 同时作为页面与 WS 路由，默认版本固定取 order 最小的可用项。</p>
  */
 public class WebGameClientServiceImpl implements WebGameClientService {
 
@@ -37,7 +37,7 @@ public class WebGameClientServiceImpl implements WebGameClientService {
     private final WebGameDataStore store;
     private final com.github.cocosoys.mc.webgame.spring.service.ClientPackageService packageService;
 
-    /** id → 版本（按 id 排序、并发安全）：WS 嗅探器会并发读取准入状态。 */
+    /** 自增数字 id → 版本（并发安全）：WS 嗅探器会并发读取准入状态。 */
     private volatile Map<String, ClientVersion> versions = new ConcurrentSkipListMap<>();
     private volatile String defaultId = "";
 
@@ -73,11 +73,13 @@ public class WebGameClientServiceImpl implements WebGameClientService {
     public AjaxResult impact(String id) {
         try {
             WsGateway gw = plugin.getWsGateway();
+            ClientVersion target = byId(id);
+            String clientId = target == null ? id : target.getId();
             int total = 0;
             int playing = 0;
-            if (gw != null && id != null) {
+            if (gw != null && clientId != null) {
                 for (WsFrameHandler h : gw.snapshotSessions()) {
-                    if (id.equals(h.getClientId())) {
+                    if (clientId.equals(h.getClientId())) {
                         total++;
                         if (h.isPlaying()) {
                             playing++;
@@ -96,12 +98,9 @@ public class WebGameClientServiceImpl implements WebGameClientService {
     @Override
     public AjaxResult setEnabled(String id, boolean enabled, boolean kick) {
         try {
-            ClientVersion v = versions.get(id);
+            ClientVersion v = byId(id);
             if (v == null) {
                 return AjaxResult.error("客户端不存在: " + id);
-            }
-            if (!enabled && id.equals(defaultId)) {
-                return AjaxResult.error("默认版本不可关闭，请先将其它版本设为默认");
             }
             int closed = 0;
             if (!enabled && kick) {
@@ -110,8 +109,8 @@ public class WebGameClientServiceImpl implements WebGameClientService {
             v.setEnabled(enabled);
             save();
             publishPages();
-            String msg = enabled ? "已启用 " + id
-                    : "已关闭 " + id + (closed > 0 ? "，已强制断开 " + closed + " 个连接" : "");
+            String msg = enabled ? "已启用 " + v.getName()
+                    : "已关闭 " + v.getName() + (closed > 0 ? "，已强制断开 " + closed + " 个连接" : "");
             return AjaxResult.success(msg, null);
         } catch (Throwable t) {
             return AjaxResult.error("操作失败：" + t.getMessage());
@@ -119,35 +118,9 @@ public class WebGameClientServiceImpl implements WebGameClientService {
     }
 
     @Override
-    public AjaxResult setDefault(String id) {
-        try {
-            ClientVersion v = versions.get(id);
-            if (v == null) {
-                return AjaxResult.error("客户端不存在: " + id);
-            }
-            if (v.isMissing()) {
-                return AjaxResult.error("该版本目录缺失，无法设为默认");
-            }
-            if (!v.isEnabled()) {
-                return AjaxResult.error("该版本已关闭，无法设为默认");
-            }
-            int minOrder = Integer.MAX_VALUE;
-            for (ClientVersion item : versions.values()) {
-                minOrder = Math.min(minOrder, item.getOrder());
-            }
-            v.setOrder(minOrder == Integer.MAX_VALUE ? 0 : minOrder - 1);
-            save();
-            publishPages();
-            return AjaxResult.success("默认版本已设为 " + id, null);
-        } catch (Throwable t) {
-            return AjaxResult.error("设置默认版本失败：" + t.getMessage());
-        }
-    }
-
-    @Override
     public AjaxResult delete(String id) {
         try {
-            ClientVersion v = versions.get(id);
+            ClientVersion v = byId(id);
             if (v == null) {
                 return AjaxResult.error("客户端不存在: " + id);
             }
@@ -159,7 +132,7 @@ public class WebGameClientServiceImpl implements WebGameClientService {
             store.delete(ClientVersion.class, id);
             defaultId = pickFallbackDefault();
             publishPages();
-            return AjaxResult.success("已删除 " + id, null);
+            return AjaxResult.success("已删除 " + v.getName(), null);
         } catch (Throwable t) {
             return AjaxResult.error("删除失败：" + t.getMessage());
         }
@@ -219,18 +192,7 @@ public class WebGameClientServiceImpl implements WebGameClientService {
     @Override
     public AjaxResult create(Map<String, Object> body) {
         try {
-            String id = str(body == null ? null : body.get("id")).trim();
-            if (!isValidId(id)) {
-                return AjaxResult.error("客户端 id 只能包含字母、数字、下划线、点、短横线（1-32 位）");
-            }
-            if (ClientVersion.BUILTIN_ID.equalsIgnoreCase(id)) {
-                return AjaxResult.error("客户端 id " + ClientVersion.BUILTIN_ID + " 为内置客户端保留");
-            }
-            if (versions.containsKey(id)) {
-                return AjaxResult.error("客户端已存在: " + id);
-            }
             ClientVersion v = new ClientVersion();
-            v.setId(id);
             applyBody(v, body);
             String packageError = applyPackage(v, true);
             if (!packageError.isEmpty()) {
@@ -239,10 +201,18 @@ public class WebGameClientServiceImpl implements WebGameClientService {
             v.setOrder(maxOrder() + 1);
             v.setUploadedAt(System.currentTimeMillis());
             v.setMissing(!entryExists(v));
-            versions.put(id, v);
+            // 先落库拿 AUTO 数字主键；该主键直接作为页面与 WS 路由。
+            if (!store.save(v) || v.getIdValue() <= 0) {
+                return AjaxResult.error("新增失败：未生成自增主键");
+            }
+            if (!v.hasName()) {
+                v.setName(v.getId());
+                store.save(v);
+            }
+            versions.put(v.getId(), v);
             save();
             publishPages();
-            return AjaxResult.success("已新增 eagler 客户端 " + id, findVo(id));
+            return AjaxResult.success("已新增 eagler 客户端 " + v.getName(), findVo(v.getId()));
         } catch (Throwable t) {
             return AjaxResult.error("新增失败：" + t.getMessage());
         }
@@ -251,17 +221,13 @@ public class WebGameClientServiceImpl implements WebGameClientService {
     @Override
     public AjaxResult update(String id, Map<String, Object> body) {
         try {
-            ClientVersion v = versions.get(id);
+            ClientVersion v = byId(id);
             if (v == null) {
                 return AjaxResult.error("客户端不存在: " + id);
             }
-            Boolean enabled = toBool(body == null ? null : body.get("enabled"));
-            if (Boolean.FALSE.equals(enabled) && id.equals(defaultId)) {
-                return AjaxResult.error("默认版本不可关闭，请先将其它版本设为默认");
-            }
             applyBody(v, body);
             if (v.isBuiltin()) {
-                // 内置客户端固定引用内置制品，只允许调整启用状态与排序
+                // 内置客户端固定引用内置制品，只允许调整名称、启用状态与排序
                 v.setPackageId(packageService.builtinPackageId());
             }
             String packageError = applyPackage(v, true);
@@ -271,7 +237,7 @@ public class WebGameClientServiceImpl implements WebGameClientService {
             v.setMissing(!entryExists(v));
             save();
             publishPages();
-            return AjaxResult.success("已保存 eagler 客户端 " + id, findVo(id));
+            return AjaxResult.success("已保存 eagler 客户端 " + v.getName(), findVo(id));
         } catch (Throwable t) {
             return AjaxResult.error("保存失败：" + t.getMessage());
         }
@@ -294,12 +260,42 @@ public class WebGameClientServiceImpl implements WebGameClientService {
         if (id == null) {
             return false;
         }
-        ClientVersion v = versions.get(id);
+        ClientVersion v = byRef(id);
         if (v == null || !v.isEnabled() || v.isMissing()) {
             return false;
         }
         // 禁止自选版本时，新连接只允许默认版本（已建立的会话不受影响）
-        return allowPlayerSelect() || id.equals(defaultId);
+        return allowPlayerSelect() || v.getId().equals(defaultId);
+    }
+
+    /**
+     * 握手准入：把「未知/退役版本」和「管理员有意关闭」彻底分开。
+     *
+     * <p>浏览器里的旧页面、书签、CDN/本地缓存都会带出已经不存在的版本号
+     * （{@code /eagler/1.12.2/} 之类）。老逻辑对所有情况一律 false，于是
+     * 请求掉到 SOYS 当普通 HTTP 处理、回 404，玩家只看到客户端的
+     * {@code Handshake timed out}，服务端一行线索都没有。现在的口径：</p>
+     * <ul>
+     *   <li>版本号不存在（退役 / 手输 / 老缓存）→ 回退内置版本，放行；</li>
+     *   <li>版本存在但被管理员关闭、或客户端文件缺失 → 拒绝（尊重管理意图）；</li>
+     *   <li>禁止自选版本且请求的不是默认版本 → 回退默认版本，放行。</li>
+     * </ul>
+     */
+    @Override
+    public String admit(String id) {
+        ClientVersion v = byRef(id);
+        if (v == null) {
+            // 未知/退役版本：回退内置版本，让老页面还能进游戏
+            String builtin = builtinId();
+            return builtin == null || builtin.isEmpty() ? defaultId : builtin;
+        }
+        if (!v.isEnabled() || v.isMissing()) {
+            return null;
+        }
+        if (!allowPlayerSelect() && !v.getId().equals(defaultId)) {
+            return defaultId;
+        }
+        return v.getId();
     }
 
     @Override
@@ -310,7 +306,13 @@ public class WebGameClientServiceImpl implements WebGameClientService {
 
     @Override
     public String builtinId() {
-        return ClientVersion.BUILTIN_ID;
+        String packageId = packageService.builtinPackageId();
+        for (ClientVersion v : versions.values()) {
+            if (v != null && packageId.equals(v.getPackageId())) {
+                return v.getId();
+            }
+        }
+        return defaultId;
     }
 
     @Override
@@ -338,15 +340,12 @@ public class WebGameClientServiceImpl implements WebGameClientService {
         Map<String, ClientVersion> loaded = new TreeMap<>();
         try {
             for (ClientVersion v : store.select(ClientVersion.class)) {
-                if (v == null) {
-                    continue;
-                }
-                if (!isValidId(v.getId())) {
+                if (v == null || v.getIdValue() <= 0) {
                     continue;
                 }
                 v.setMcVersions(parseMcVersionData(v.getMcVersionData()));
                 bindLoadedPackage(v);
-                if (v.getName() == null || v.getName().isEmpty()) {
+                if (!v.hasName()) {
                     v.setName(v.getId());
                 }
                 if (v.getSource() == null || v.getSource().isEmpty()) {
@@ -458,7 +457,9 @@ public class WebGameClientServiceImpl implements WebGameClientService {
 
     private int closeSessions(String id) {
         WsGateway gw = plugin.getWsGateway();
-        return gw == null ? 0 : gw.closeSessionsOfClient(id);
+        ClientVersion v = byId(id);
+        String clientId = v == null ? id : v.getId();
+        return gw == null ? 0 : gw.closeSessionsOfClient(clientId);
     }
 
     private boolean isServableQuiet(String id) {
@@ -503,6 +504,10 @@ public class WebGameClientServiceImpl implements WebGameClientService {
         if (body == null) {
             return;
         }
+        String name = str(body.get("name")).trim();
+        if (!name.isEmpty()) {
+            v.setName(name.length() > 80 ? name.substring(0, 80) : name);
+        }
         String packageId = str(body.get("packageId")).trim();
         if (!packageId.isEmpty()) {
             v.setPackageId(packageId);
@@ -546,7 +551,9 @@ public class WebGameClientServiceImpl implements WebGameClientService {
         if (path.isEmpty()) {
             return "该客户端包没有可用的入口文件";
         }
-        v.setName(p.getName());
+        if (!v.hasName()) {
+            v.setName(p.getName());
+        }
         v.setPath(path);
         v.setSource(deriveSource(v));
         v.setSha256(p.getSha256());
@@ -561,9 +568,6 @@ public class WebGameClientServiceImpl implements WebGameClientService {
     }
 
     private void bindLoadedPackage(ClientVersion v) {
-        if (v.getPackageId().isEmpty() && ClientVersion.BUILTIN_ID.equals(v.getId())) {
-            v.setPackageId(packageService.builtinPackageId());
-        }
         if (v.getPackageId().isEmpty()) {
             return;
         }
@@ -577,7 +581,9 @@ public class WebGameClientServiceImpl implements WebGameClientService {
             v.setMissing(true);
             return;
         }
-        v.setName(p.getName());
+        if (!v.hasName()) {
+            v.setName(p.getName());
+        }
         v.setPath(path);
         v.setSource(p.isBuiltin() ? ClientVersion.SOURCE_BUILTIN
                 : (p.isExternal() ? ClientVersion.SOURCE_URL : ClientVersion.SOURCE_UPLOADED));
@@ -699,6 +705,29 @@ public class WebGameClientServiceImpl implements WebGameClientService {
         return max;
     }
 
+    private ClientVersion byId(String id) {
+        return id == null ? null : versions.get(id);
+    }
+
+    /** 按自增 id 匹配页面与 WS 路由。 */
+    private ClientVersion byRef(String ref) {
+        ClientVersion v = byId(ref);
+        if (v != null || ref == null || ref.trim().isEmpty()) {
+            return v;
+        }
+        // 别名（如 1122 / test）与 id 等价：ERP 里能填的别名，玩家从 WS 子路径
+        // 或 /eagler/<别名>/ 打进来也必须认，否则会被当成"未知版本"回退掉。
+        String key = ref.trim();
+        for (ClientVersion c : versions.values()) {
+            for (String alias : c.getAliases()) {
+                if (alias != null && alias.trim().equalsIgnoreCase(key)) {
+                    return c;
+                }
+            }
+        }
+        return null;
+    }
+
     private String pickFallbackDefault() {
         return pickFallbackDefault(versions);
     }
@@ -716,11 +745,6 @@ public class WebGameClientServiceImpl implements WebGameClientService {
             }
         }
         return best == null ? "" : best.getId();
-    }
-
-    private static boolean isValidId(String id) {
-        return id != null && id.matches("[A-Za-z0-9_.-]{1,32}")
-                && !id.startsWith(".") && !id.contains("..");
     }
 
     private static int toInt(Object o, int fallback) {
