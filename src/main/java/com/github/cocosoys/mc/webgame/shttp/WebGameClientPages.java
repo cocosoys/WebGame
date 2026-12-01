@@ -74,15 +74,17 @@ public final class WebGameClientPages {
             knownNames.add(v.getId());
         }
         for (ClientVersion v : clientService.versions()) {
-            if (!v.isEnabled() || v.isMissing()) {
-                continue;
-            }
-            // 禁止自选版本时只开放默认版本页面，其余版本页面 404
-            if (!allowSelect && !v.getId().equals(defaultId)) {
-                continue;
-            }
             String id = v.getId();
             String entry = pagePath + id + "/";
+            // 存在但不能进的版本（停用 / 文件缺失 / 只允许默认版本）不能"什么都不登记"：
+            // SOYS 对未登记的插件路径会回 SPA 外壳，玩家点进去看到的是一个空的后台页面，
+            // 比 404 更让人摸不着头脑。这里登记一张说明页，把原因和出口写清楚。
+            String blocked = blockedReason(v, allowSelect, defaultId);
+            if (blocked != null) {
+                registerPage(pages, entry, buildNoticePage("该客户端版本当前不可进入",
+                        blocked + "\n\nWS 握手同样会被拒绝（服务端会记一条 WARN）。", allowSelect));
+                continue;
+            }
             if (ClientVersion.isUrl(v.getPath())) {
                 // 远程 URL：入口页直接跳转
                 registerPage(pages, entry, buildRedirectPage(v.getPath().trim()));
@@ -234,6 +236,50 @@ public final class WebGameClientPages {
             LOG.log(Level.FINE, "读取退役版本路径失败: " + t);
         }
         return java.util.Collections.emptyList();
+    }
+
+    /**
+     * 该版本为什么不能进；能进则返回 {@code null}。
+     *
+     * <p>三种原因都要分开写清楚：管理员停用、客户端文件缺失、当前只允许默认版本。
+     * 混成一句「不可用」等于让玩家去猜。</p>
+     */
+    private String blockedReason(ClientVersion v, boolean allowSelect, String defaultId) {
+        if (!v.isEnabled()) {
+            return "该版本已被管理员停用。";
+        }
+        if (v.isMissing()) {
+            return "该版本的客户端文件缺失（制品包可能被删除或尚未释放）。";
+        }
+        if (!allowSelect && !v.getId().equals(defaultId)) {
+            return "当前只允许进入默认版本，管理员已关闭玩家自选。";
+        }
+        return null;
+    }
+
+    /** 说明页：讲清原因、给出回到选择界面的出口，不自动跳转（避免来回弹）。 */
+    private String buildNoticePage(String title, String detail, boolean allowSelect) {
+        String back = allowSelect
+                ? com.github.cocosoys.mc.webgame.config.WebGameConfig.WEB_PLUGIN_PREFIX + pagePath()
+                : defaultEntry(clientService.defaultId());
+        String backText = allowSelect ? "返回版本选择" : "进入默认版本";
+        return "<!DOCTYPE html>\n"
+                + "<html lang=\"zh-CN\">\n<head>\n"
+                + "<meta charset=\"utf-8\">\n"
+                + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+                + "<title>" + escape(title) + "</title>\n"
+                + "<style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;"
+                + "justify-content:center;background:#0d1220;color:#e8edf7;font-family:-apple-system,"
+                + "BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;text-align:center;padding:24px}"
+                + "h1{font-size:18px;font-weight:700;margin:0 0 12px}p{font-size:13px;color:#8f9bb3;line-height:1.9;"
+                + "white-space:pre-wrap;max-width:520px;margin:0}a{margin-top:20px;display:inline-block;padding:9px 20px;"
+                + "border-radius:10px;background:#4f8cff;color:#fff;text-decoration:none;font-size:14px;"
+                + "font-weight:600}</style>\n"
+                + "</head>\n<body>\n"
+                + "<h1>" + escape(title) + "</h1>\n"
+                + "<p>" + escape(detail) + "</p>\n"
+                + "<a href=\"" + escape(back) + "\">" + escape(backText) + "</a>\n"
+                + "</body>\n</html>\n";
     }
 
     /** 撤销本类登记的全部页面（插件停用时调用）。 */
