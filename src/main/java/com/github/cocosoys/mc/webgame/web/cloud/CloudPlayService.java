@@ -60,8 +60,13 @@ public final class CloudPlayService {
     private static final long STATUS_MIN_INTERVAL_MS = 2_000L;
 
     private final WebGame plugin;
-    private final CloudClientService clients;
+    /** 设备目录（窄接口）：会话服务只需要“按 id 找 / 列全部 / 回写期望包”。 */
+    private final com.github.cocosoys.mc.webgame.cloud.DeviceDirectory directory;
     private final ClientPackageService packages;
+    /** 进服判据；默认实现是“来源 IP == 云机 IP”，与改造前逐字等价。 */
+    private final com.github.cocosoys.mc.webgame.cloud.JoinVerifier joinVerifier;
+    /** 控制面传输；默认 HTTP 直连，与改造前逐字等价。 */
+    private final com.github.cocosoys.mc.webgame.cloud.ControlTransport transport;
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     /** clientId → sessionId（槽位占用表，一台机器一个槽）。 */
     private final Map<String, String> slots = new ConcurrentHashMap<>();
@@ -96,9 +101,23 @@ public final class CloudPlayService {
     private static final long UPDATE_MAX_MS = 15 * 60 * 1000L;
 
     public CloudPlayService(WebGame plugin, CloudClientService clients, ClientPackageService packages) {
+        this(plugin, clients, packages,
+                new com.github.cocosoys.mc.webgame.cloud.IpMatchJoinVerifier(),
+                new com.github.cocosoys.mc.webgame.cloud.HttpControlTransport());
+    }
+
+    public CloudPlayService(WebGame plugin,
+                            com.github.cocosoys.mc.webgame.cloud.DeviceDirectory directory,
+                            ClientPackageService packages,
+                            com.github.cocosoys.mc.webgame.cloud.JoinVerifier joinVerifier,
+                            com.github.cocosoys.mc.webgame.cloud.ControlTransport transport) {
         this.plugin = plugin;
-        this.clients = clients;
+        this.directory = directory;
         this.packages = packages;
+        this.joinVerifier = joinVerifier == null
+                ? new com.github.cocosoys.mc.webgame.cloud.IpMatchJoinVerifier() : joinVerifier;
+        this.transport = transport == null
+                ? new com.github.cocosoys.mc.webgame.cloud.HttpControlTransport() : transport;
     }
 
     // ===== 对外 =====
@@ -263,7 +282,7 @@ public final class CloudPlayService {
         s.clientId = c.getId();
         s.player = name;
         s.token = key;
-        s.agentBase = agentBase(c);
+        s.control = controlEndpoint(c);
         s.state = Session.STATE_PREPARING;
         s.stage = Session.STAGE_WORKSPACE;
         s.pool = wantPool;
@@ -291,12 +310,9 @@ public final class CloudPlayService {
                     pkgTarget = pkg.getTargetDir();
                 }
             }
-            String body = "{\"sessionId\":\"" + sessionId + "\",\"player\":\"" + name + "\""
-                    + ",\"clientVersion\":\"" + jsonEscape(wantVersion) + "\""
-                    + ",\"clientUrl\":\"" + jsonEscape(pkgUrl) + "\""
-                    + ",\"clientSha256\":\"" + jsonEscape(pkgSha) + "\""
-                    + ",\"clientTargetDir\":\"" + jsonEscape(pkgTarget) + "\"}";
-            String resp = http(s.agentBase + "/session/prepare", "POST", body, key, 120_000);
+            String body = new com.github.cocosoys.mc.webgame.cloud.dto.SessionPrepareRequest(
+                    sessionId, name, wantVersion, pkgUrl, pkgSha, pkgTarget).toJson();
+            String resp = transport.prepare(s.control, key, body, 120_000);
             if (!ok(resp)) {
                 slots.remove(c.getId(), sessionId);
                 sessions.remove(sessionId);
@@ -397,7 +413,7 @@ public final class CloudPlayService {
             if (sha != null && !sha.isEmpty()) {
                 q += "&sha256=" + URLEncoder.encode(sha, "UTF-8");
             }
-            String resp = http(agentBase(c) + q, "GET", null, c.getCloudKey(), 8_000L);
+            String resp = transport.request(controlEndpoint(c), q, "GET", null, c.getCloudKey(), 8_000L);
             Matcher m = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]*)\"").matcher(resp);
             String localVersion = m.find() ? m.group(1) : null;
             if (localVersion == null) {
@@ -417,14 +433,15 @@ public final class CloudPlayService {
         final String clientId = c.getId();
         updatingClients.put(clientId, System.currentTimeMillis());
         final String token = c.getCloudKey();
-        final String base = agentBase(c);
-        final String body = "{\"url\":\"" + jsonEscape(url) + "\",\"sha256\":\"" + jsonEscape(sha)
-                + "\",\"version\":\"" + jsonEscape(want)
-                + "\",\"targetDir\":\"" + jsonEscape(targetDir) + "\"}";
+        final com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint control = controlEndpoint(c);
+        final String body = "{\"url\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(url)
+                + "\",\"sha256\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(sha)
+                + "\",\"version\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(want)
+                + "\",\"targetDir\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(targetDir) + "\"}";
         LOG.info("客户端 " + clientId + " 版本不符，开始后台更新到 " + want + "：" + url);
         plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
-                String resp = http(base + "/client/redeploy", "POST", body, token, 900_000L);
+                String resp = transport.request(control, "/client/redeploy", "POST", body, token, 900_000L);
                 if (!ok(resp)) {
                     throw new RuntimeException(errorOf(resp));
                 }
@@ -497,7 +514,7 @@ public final class CloudPlayService {
         // 手动下发是"我就是要现在更新"：先清掉上次的失败记录，否则 ensureClientVersion 会一直拦着
         updateErrors.remove(clientId);
         startAsyncUpdate(c, want, url, pkg.getSha256(), pkg.getTargetDir());
-        clients.setPackageReference(clientId, pkg.getId());
+        directory.setPackageReference(clientId, pkg.getId());
         data.put("updating", true);
         data.put("version", want);
         data.put("packageId", pkg.getId());
@@ -934,20 +951,20 @@ public final class CloudPlayService {
      * 游戏已经停了则顺手让代理收尾——否则会出现"机器被占着但页面显示空闲"。</p>
      */
     public void reconcileFromAgents() {
-        LOG.info("启动对齐：开始核对 " + clients.versions().size() + " 个云客户端");
-        for (CloudClient c : clients.versions()) {
+        LOG.info("启动对齐：开始核对 " + directory.all().size() + " 个云客户端");
+        for (CloudClient c : directory.all()) {
             if (!c.isEnabled() || c.isMissing() || !CloudClient.isUrl(c.getPath())) {
                 continue;
             }
             if (c.getIp().isEmpty() || c.getPort() <= 0 || c.getCloudKey().isEmpty()) {
                 continue;
             }
-            String base = agentBase(c);
+            com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint control = controlEndpoint(c);
             String active = "";
             String gameState = "";
             String player = "";
             try {
-                String resp = http(base + "/health", "GET", null, c.getCloudKey(), 5_000L);
+                String resp = transport.request(control, "/health", "GET", null, c.getCloudKey(), 5_000L);
                 active = fieldOf(resp, SESSION_RE);
                 gameState = stateOf(resp);
                 player = fieldOf(resp, PLAYER_RE_JSON);
@@ -968,7 +985,7 @@ public final class CloudPlayService {
                     LOG.info("启动对齐：客户端 " + c.getId() + " 残留会话 " + active
                             + "（游戏状态 " + gameState + "），通知代理收尾");
                     try {
-                        http(base + "/session/end", "POST", "{}", c.getCloudKey(), 60_000L);
+                        transport.end(control, c.getCloudKey(), 60_000L);
                     } catch (Throwable t) {
                         LOG.log(Level.FINE, "启动对齐收尾失败 " + c.getId() + ": " + t.getMessage());
                     }
@@ -983,7 +1000,7 @@ public final class CloudPlayService {
                 s.clientId = c.getId();
                 s.player = player == null || player.isEmpty() ? "" : player;
                 s.token = c.getCloudKey();
-                s.agentBase = base;
+                s.control = control;
                 s.state = Session.STATE_RUNNING;
                 s.gameState = gameState;
                 // 从代理恢复出来的会话只知道「进程还活着」，不知道玩家在不在服里。
@@ -1022,7 +1039,7 @@ public final class CloudPlayService {
      * 冒名顶替，IP 不行。回环地址永远不判成云机。</p>
      */
     public void onPlayerJoin(String playerName, String rawAddress, String brand) {
-        String ip = normalizeIp(rawAddress);
+        String ip = com.github.cocosoys.mc.webgame.cloud.NetAddress.normalizeIp(rawAddress);
         Session s = matchSession(playerName, ip);
         if (s == null) {
             LOG.fine("[进服审计] " + playerName + " 从 " + ip + " 进服（品牌 " + brand
@@ -1041,10 +1058,11 @@ public final class CloudPlayService {
 
     /** 玩家退出：只做审计与记录，会话收尾仍然交给「游戏进程已停」那条硬判据。 */
     public void onPlayerQuit(String playerName, String rawAddress) {
-        String ip = normalizeIp(rawAddress);
+        String ip = com.github.cocosoys.mc.webgame.cloud.NetAddress.normalizeIp(rawAddress);
         brands.remove(playerName);
         for (Session s : sessions.values()) {
-            if (s.joined && s.joinName.equals(playerName) && sameHost(s.joinIp, ip)) {
+            if (s.joined && s.joinName.equals(playerName)
+                    && com.github.cocosoys.mc.webgame.cloud.NetAddress.sameHost(s.joinIp, ip)) {
                 s.leftAt = System.currentTimeMillis();
                 LOG.info("[进服审计] 玩家 " + playerName + " 离开服务器（会话 " + s.sessionId
                         + "，在服 " + ((s.leftAt - s.joinedAt) / 1000) + " 秒）");
@@ -1116,7 +1134,8 @@ public final class CloudPlayService {
      */
     private void scanJoins() {
         for (Player p : Bukkit.getOnlinePlayers()) {
-            String ip = normalizeIp(p.getAddress() == null || p.getAddress().getAddress() == null
+            String ip = com.github.cocosoys.mc.webgame.cloud.NetAddress.normalizeIp(
+                    p.getAddress() == null || p.getAddress().getAddress() == null
                     ? "" : p.getAddress().getAddress().getHostAddress());
             Session s = matchSession(p.getName(), ip);
             if (s == null || s.joined || !isCloudAddress(s, ip)) {
@@ -1137,8 +1156,7 @@ public final class CloudPlayService {
             if (Session.STATE_ENDED.equals(s.state)) {
                 continue;
             }
-            String cloudIp = clientIpOf(s);
-            if (!cloudIp.isEmpty() && !isLoopback(ip) && sameHost(cloudIp, ip)) {
+            if (joinVerifier.verify(joinContextOf(s, playerName, ip))) {
                 return s;
             }
         }
@@ -1155,53 +1173,17 @@ public final class CloudPlayService {
 
     /** 这次进服的地址是否就是该会话那台云机的地址（回环一律否）。 */
     private boolean isCloudAddress(Session s, String ip) {
-        String cloudIp = clientIpOf(s);
-        return !cloudIp.isEmpty() && !isLoopback(ip) && sameHost(cloudIp, ip);
+        return joinVerifier.verify(joinContextOf(s, s == null ? "" : s.player, ip));
+    }
+
+    private com.github.cocosoys.mc.webgame.cloud.JoinContext joinContextOf(Session s, String playerName, String ip) {
+        return new com.github.cocosoys.mc.webgame.cloud.JoinContext(
+                playerName, ip, clientIpOf(s), s == null ? "" : s.sessionId);
     }
 
     private String clientIpOf(Session s) {
-        CloudClient c = findClient(s.clientId);
-        return c == null ? "" : normalizeIp(c.getIp());
-    }
-
-    /** 归一化地址：去掉 {@code /}、端口与 IPv6 方括号，IPv4 映射地址折回 IPv4。 */
-    static String normalizeIp(String raw) {
-        String v = raw == null ? "" : raw.trim();
-        if (v.isEmpty()) {
-            return "";
-        }
-        if (v.startsWith("/")) {
-            v = v.substring(1);
-        }
-        int pct = v.indexOf('%');
-        if (pct > 0) {
-            v = v.substring(0, pct);
-        }
-        if (v.startsWith("[") && v.contains("]")) {
-            v = v.substring(1, v.indexOf(']'));
-        } else if (v.indexOf(':') == v.lastIndexOf(':') && v.contains(":")) {
-            // host:port（IPv4 只有一个冒号）
-            v = v.substring(0, v.indexOf(':'));
-        }
-        String lower = v.toLowerCase(java.util.Locale.ROOT);
-        if ("::1".equals(lower) || "0:0:0:0:0:0:0:1".equals(lower)) {
-            return "127.0.0.1";
-        }
-        if (lower.startsWith("::ffff:")) {
-            v = v.substring(7);
-        }
-        return v;
-    }
-
-    private static boolean isLoopback(String ip) {
-        String v = normalizeIp(ip);
-        return v.isEmpty() || "127.0.0.1".equals(v) || v.startsWith("127.");
-    }
-
-    private static boolean sameHost(String a, String b) {
-        String x = normalizeIp(a);
-        String y = normalizeIp(b);
-        return !x.isEmpty() && x.equalsIgnoreCase(y);
+        CloudClient c = s == null ? null : findClient(s.clientId);
+        return c == null ? "" : com.github.cocosoys.mc.webgame.cloud.NetAddress.normalizeIp(c.getIp());
     }
 
     /**
@@ -1220,7 +1202,7 @@ public final class CloudPlayService {
         int noAddr = 0;
         int updating = 0;
         int unauthorized = 0;
-        for (CloudClient c : clients.versions()) {
+        for (CloudClient c : directory.all()) {
             if (!c.isEnabled() || c.isMissing() || !CloudClient.isUrl(c.getPath())) {
                 continue;
             }
@@ -1322,7 +1304,7 @@ public final class CloudPlayService {
      */
     private CloudClient pickAuto() {
         List<CloudClient> candidates = new ArrayList<>();
-        for (CloudClient c : clients.versions()) {
+        for (CloudClient c : directory.all()) {
             if (!c.isEnabled() || c.isMissing() || !CloudClient.isUrl(c.getPath())) {
                 continue;
             }
@@ -1437,7 +1419,7 @@ public final class CloudPlayService {
         }
         s.lastPollAt = now;
         try {
-            String resp = http(s.agentBase + "/session/status", "GET", null, s.token, AGENT_TIMEOUT_MS);
+            String resp = transport.status(s.control, s.token, AGENT_TIMEOUT_MS);
             String st = stateOf(resp);
             if (st != null && !st.isEmpty()) {
                 s.gameState = st;
@@ -1503,7 +1485,7 @@ public final class CloudPlayService {
     /** 调一次代理 /session/end，并把响应里的 ok/ended 当作确认依据。 */
     private boolean tryRemoteEnd(Session s) {
         try {
-            String resp = http(s.agentBase + "/session/end", "POST", "{}", s.token, 60_000);
+            String resp = transport.end(s.control, s.token, 60_000);
             String ok = group(OK_RE, resp);
             String ended = group(ENDED_RE, resp);
             if ("false".equals(ended)) {
@@ -1516,13 +1498,14 @@ public final class CloudPlayService {
         }
     }
 
-    private String agentBase(CloudClient c) {
+    /** 会话代理端点：host 取自设备，端口取自 {@code cloud.session-agent-port}，协议固定 http。 */
+    private com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint controlEndpoint(CloudClient c) {
         int port = 8090;
         try {
             port = plugin.getConfig().getInt("cloud.session-agent-port", 8090);
         } catch (Throwable ignored) {
         }
-        return "http://" + c.getIp() + ":" + port;
+        return com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint.control(c.getIp(), port);
     }
 
     // ===== 配置（改 config.yml 即生效，不需要重启） =====
@@ -1608,13 +1591,6 @@ public final class CloudPlayService {
         return "";
     }
 
-    private static String jsonEscape(String s) {
-        if (s == null) {
-            return "";
-        }
-        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "");
-    }
-
     private static String fieldOf(String resp, Pattern p) {
         Matcher m = p.matcher(resp == null ? "" : resp);
         return m.find() ? m.group(1) : "";
@@ -1691,15 +1667,7 @@ public final class CloudPlayService {
     }
 
     private CloudClient findClient(String clientId) {
-        if (clientId == null) {
-            return null;
-        }
-        for (CloudClient c : clients.versions()) {
-            if (c.getId().equals(clientId)) {
-                return c;
-            }
-        }
-        return null;
+        return directory.find(clientId);
     }
 
     private static boolean ok(String resp) {
@@ -1726,56 +1694,6 @@ public final class CloudPlayService {
     private static String group(Pattern p, String resp) {
         Matcher m = p.matcher(resp == null ? "" : resp);
         return m.find() ? m.group(1) : "";
-    }
-
-    /** 最小 HTTP 客户端：只给会话代理用，不引入额外依赖。 */
-    private static String http(String url, String method, String body, String key, long timeoutMs) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        try {
-            conn.setRequestMethod(method);
-            conn.setConnectTimeout((int) Math.min(timeoutMs, 15_000L));
-            conn.setReadTimeout((int) timeoutMs);
-            conn.setRequestProperty("X-Cloud-Key", key == null ? "" : key);
-            if (body != null) {
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-                conn.setRequestProperty("Content-Length", String.valueOf(bytes.length));
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(bytes);
-                }
-            }
-            int code = conn.getResponseCode();
-            InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String text = readAll(is);
-            if (code >= 400 && (text == null || text.isEmpty())) {
-                throw new IllegalException("HTTP " + code);
-            }
-            return text;
-        } finally {
-            conn.disconnect();
-        }
-    }
-
-    private static String readAll(InputStream is) throws Exception {
-        if (is == null) {
-            return "";
-        }
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = is.read(buf)) > 0) {
-            out.write(buf, 0, n);
-        }
-        is.close();
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    /** 内部异常：只为了让 4xx 的响应带上状态码，不对外暴露。 */
-    private static final class IllegalException extends Exception {
-        IllegalException(String message) {
-            super(message);
-        }
     }
 
     /** 池选机结果：{@code client == null} 时 {@code reason} 一定非空。 */
@@ -1807,7 +1725,8 @@ public final class CloudPlayService {
         private String clientId;
         private String player;
         private String token;
-        private String agentBase;
+        /** 会话开始时捕获的代理端点（与改造前捕获 agentBase 字符串的时机一致）。 */
+        private com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint control;
         private String state = STATE_PREPARING;
         /** 阶段（见 STAGE_*）；只前进不后退。 */
         private String stage = STAGE_WORKSPACE;

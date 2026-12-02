@@ -12,7 +12,7 @@ import java.util.Map;
  *
  * <p>与 eagler 客户端共享路径解析与选择页模型，但不含上传与 WS 协议协商。</p>
  */
-public interface CloudClientService {
+public interface CloudClientService extends com.github.cocosoys.mc.webgame.cloud.DeviceDirectory {
 
     /** 列表：rows + defaultId + allowPlayerSelect。 */
     AjaxResult list();

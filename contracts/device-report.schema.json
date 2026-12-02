@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/cocosoys/WebGame/contracts/device-report.schema.json",
+  "title": "device.report v1",
+  "description": "云游戏设备启动后向平台的自报。当前由 cloud-stream 的 report 模块发送，WebGame 的 CloudClientServiceImpl.report 消费。",
+  "type": "object",
+  "required": ["name", "ip", "port", "version", "tls", "client", "report_base"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "设备名（主机名）。服务端在首次登记时用作展示名。"
+    },
+    "ip": {
+      "type": "string",
+      "description": "设备自报地址。当前是 IPv4 字面量；网络化接入后允许为主机名。"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "stream-server 的 HTTP/HTTPS 监听端口（媒体面）。"
+    },
+    "version": {
+      "type": "string",
+      "description": "cloud-stream 的版本号（CARGO_PKG_VERSION）。"
+    },
+    "tls": {
+      "type": "boolean",
+      "description": "媒体面是否启用 TLS（配了 tls_cert/tls_key）。服务端据此决定入口 scheme 与探针 scheme。"
+    },
+    "client": {
+      "type": "string",
+      "const": "cloud-stream",
+      "description": "上报方标识，用于将来区分其它实现。"
+    },
+    "report_base": {
+      "type": "string",
+      "description": "上报端点的 scheme://host:port，服务端用它拼客户端包下载地址。"
+    },
+    "cert_sha256": {
+      "type": "string",
+      "description": "可选。设备叶证书的 DER SHA-256（小写十六进制）。服务端只作日志线索，以 PEM 实算为准。"
+    },
+    "cert_pem": {
+      "type": "string",
+      "description": "可选。设备叶证书 PEM（仅公钥证书）。服务端据此做按设备 pin。"
+    },
+    "mcVersion": {
+      "type": "string",
+      "description": "可选。设备承载的 Minecraft 版本；兼容字段，当前 cloud-stream 不发送。"
+    }
+  },
+  "additionalProperties": true
+}

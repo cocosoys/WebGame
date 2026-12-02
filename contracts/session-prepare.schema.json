@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/cocosoys/WebGame/contracts/session-prepare.schema.json",
+  "title": "session.prepare v1",
+  "description": "平台向云游戏设备下发“准备一个会话”。当前由 WebGame 的 CloudPlayService 发送，cloud-session-agent 的 /session/prepare 消费。",
+  "type": "object",
+  "required": ["sessionId", "player", "clientVersion", "clientUrl", "clientSha256", "clientTargetDir"],
+  "properties": {
+    "sessionId": {
+      "type": "string",
+      "description": "平台生成的会话 id（s- 前缀）。设备据此区分并发请求。"
+    },
+    "player": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]{3,16}$",
+      "description": "本次会话使用的玩家名。设备会写进实例 json 的 game.player。"
+    },
+    "clientVersion": {
+      "type": "string",
+      "description": "期望的客户端包版本；空串表示不做版本闸门。"
+    },
+    "clientUrl": {
+      "type": "string",
+      "description": "客户端包下载地址；空串表示不更新。"
+    },
+    "clientSha256": {
+      "type": "string",
+      "description": "客户端包 SHA-256；空串表示不校验。"
+    },
+    "clientTargetDir": {
+      "type": "string",
+      "description": "客户端解包目标目录（相对 game_root）。"
+    },
+    "gameServer": {
+      "type": "object",
+      "description": "预留（v1 暂不下发）：本次会话要进入的游戏服。字段固定后由 SessionPlanner 填充，替代从 report_base 反推进服地址。",
+      "properties": {
+        "host": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "version": { "type": "string" }
+      },
+      "required": ["host", "port"],
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

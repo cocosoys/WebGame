@@ -405,13 +405,19 @@ public class CloudClient {
         return !STATUS_DEGRADED.equals(s) && !STATUS_OFFLINE.equals(s) && !STATUS_UNAUTHORIZED.equals(s);
     }
 
+    /**
+     * 这台设备的网络端点（媒体面）。
+     *
+     * <p>值对象每次按当前 {@code ip/port/tls} 现算，不落盘、不缓存——与改造前
+     * “地址由三件套实时拼出”的语义完全一致。</p>
+     */
+    public com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint endpoint() {
+        return com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint.of(getIp(), port, tls);
+    }
+
     /** 设备地址 {@code ip:port}；未配置返回空串（刷新时据此报“未配置设备地址”）。 */
     public String address() {
-        String host = getIp();
-        if (host.isEmpty() || port <= 0) {
-            return "";
-        }
-        return host + ":" + port;
+        return endpoint().address();
     }
 
     /**
@@ -422,11 +428,7 @@ public class CloudClient {
      * 上先嗅探后握手）。</p>
      */
     public String pageUrl() {
-        String host = address();
-        if (host.isEmpty()) {
-            return "";
-        }
-        return (tls ? "https://" : "http://") + host + "/";
+        return endpoint().pageUrl();
     }
 
     /** 是否为远程 URL（http/https）。 */

@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/cocosoys/WebGame/contracts/device-assignment.schema.json",
+  "title": "device.assignment v1",
+  "description": "平台向设备声明“你归谁、能进哪些服”。当前没有运行时消费方，仅固定契约，供设备主动连出 / 多租户 / 按订单分配使用。",
+  "type": "object",
+  "required": ["deviceId"],
+  "properties": {
+    "deviceId": {
+      "type": "string",
+      "description": "平台侧稳定的设备标识。与 cloud-key 解耦：换密钥不等于换设备。"
+    },
+    "tenant": {
+      "type": "string",
+      "description": "租户/客户标识；单租户部署为空串。"
+    },
+    "pool": {
+      "type": "string",
+      "description": "逻辑池名；同池设备共享入口、由平台挑空闲的一台。"
+    },
+    "allowedServers": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "允许进入的游戏服（host 或 host:port）；空数组表示不限制。"
+    }
+  },
+  "additionalProperties": true
+}

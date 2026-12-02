@@ -408,6 +408,25 @@ public class CloudClientServiceImpl implements CloudClientService {
         return list;
     }
 
+    /** 窄接口：按 id 查设备，语义等同改造前 {@code CloudPlayService.findClient} 的线性扫描。 */
+    @Override
+    public CloudClient find(String id) {
+        if (id == null) {
+            return null;
+        }
+        for (CloudClient c : versions()) {
+            if (c.getId().equals(id)) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public List<CloudClient> all() {
+        return versions();
+    }
+
     @Override
     public String defaultId() {
         return defaultId;
@@ -500,24 +519,27 @@ public class CloudClientServiceImpl implements CloudClientService {
     @Override
     public AjaxResult report(String cloudKey, Map<String, Object> body) {
         try {
-            String ip = str(body == null ? null : body.get("ip")).trim();
-            int port = toInt(body == null ? null : body.get("port"), 0);
-            if (ip.isEmpty() || port <= 0 || port > 65535) {
+            // 契约解析集中到 DeviceReport：双写法、缺省语义与改造前逐字一致。
+            com.github.cocosoys.mc.webgame.cloud.dto.DeviceReport r =
+                    com.github.cocosoys.mc.webgame.cloud.dto.DeviceReport.from(body);
+            if (!r.hasValidAddress()) {
                 return AjaxResult.error("上报缺少有效的 ip/port");
             }
+            String ip = r.ip;
+            int port = r.port;
             String key = cloudKey == null ? "" : cloudKey.trim();
-            String name = str(body.get("name")).trim();
-            String version = str(body.get("version")).trim();
-            String mcVersion = str(firstNonNull(body.get("mcVersion"), body.get("mc-version"))).trim();
+            String name = r.name;
+            String version = r.version;
+            String mcVersion = r.mcVersion;
             // 客户端自报 scheme：配了证书就是 https。缺省沿用条目原值，别把已有判断抹掉。
-            Boolean reportedTls = toBool(firstNonNull(body.get("tls"), body.get("https")));
+            Boolean reportedTls = r.tls;
             // 每设备证书：客户端只发公钥 PEM + DER 指纹，私钥不出本机。服务端以 PEM 实算
             // 指纹为准（上报的 sha 只当日志线索，绝不直接采信一个无法验证的字符串）。
-            String certPem = str(firstNonNull(body.get("cert_pem"), body.get("certPem"))).trim();
-            String certSha = str(firstNonNull(body.get("cert_sha256"), body.get("certSha256"))).trim();
+            String certPem = r.certPem;
+            String certSha = r.certSha256;
             // 被控端自己的 WebGame 基址：用来拼客户端包下载 URL，替代原来写死的
             // cloud.client-update.base-url。只接受 http(s)，末尾斜杠在 getter 里去掉。
-            String reportBase = str(firstNonNull(body.get("report_base"), body.get("reportBase"))).trim();
+            String reportBase = r.reportBase;
             if (reportBase.startsWith("http://") || reportBase.startsWith("https://")) {
                 while (reportBase.endsWith("/")) {
                     reportBase = reportBase.substring(0, reportBase.length() - 1);
