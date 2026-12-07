@@ -3,6 +3,15 @@
 # 页面路径、WS 路径、回环地址、协议范围、数据后端、默认客户端与制品序号
 # 都属于代码常量或由数据推导，不再放在这里；默认项取 order 最小的记录。
 tunnel:
+  # 对外访问基址（可选，一行搞定"对外域名 ≠ 内网监听"的所有场景：反代、CDN、云沙箱）。
+  #   tunnel.public-base: "https://game.example.com"       # https + 443，端口可省略
+  #   tunnel.public-base: "http://game.example.com:8080"   # 非标端口照写
+  #   tunnel.public-base: "https://25574-xxxx.e2b.app"     # E2B 沙箱（端口已进域名，不要再加 :25574）
+  # 留空 = 回退 server-ip:server-port（直连/内网机器不用填，行为与旧版完全一致）。
+  # 注意：它只决定"告诉玩家和管理端的地址"，不参与监听绑定、不参与回环/后端连接，
+  #       填错最坏只是贴出去的链接不可达，不会把服务端流量引向内网。
+  #       页面本身按访问域名自适应（location.host），进服不依赖这个值。
+  public-base: ""
   # SERVER_VERSION 帧中的服务器品牌（供客户端显示）；版本号直接取插件自身版本。
   server-brand: "WebGame"
   # 同一设备（按来源 IP）最多同时进入游戏的浏览器会话数（默认 2）。

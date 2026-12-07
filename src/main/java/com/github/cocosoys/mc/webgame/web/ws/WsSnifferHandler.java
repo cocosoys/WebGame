@@ -121,6 +121,11 @@ public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
                 if (sp > 0) {
                     int sp2 = line.indexOf(' ', sp + 1);
                     path = sp2 > 0 ? line.substring(sp + 1, sp2) : line.substring(sp + 1);
+                    // 反向代理/网关（nginx、Envoy 一类）可能发 absolute-form：
+                    //   GET http://host:port/eagler HTTP/1.1
+                    // 直接拿去和 /eagler 比前缀必然不匹配，于是被当普通 HTTP 送下游 404，
+                    // 客户端 20 秒后自己报"握手超时"——和版本缺失是同一个症状、完全不同的成因。
+                    path = normalizePath(path);
                     // 剥离 query string：浏览器 WS 地址可携带 ?user=xxx
                     int q = path.indexOf('?');
                     if (q >= 0) {
@@ -176,6 +181,38 @@ public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
             }
         }
         takeOverEagler(ctx, clientId);
+    }
+
+    /**
+     * 把请求行里的 target 归一化成 origin-form（以 {@code /} 开头的路径）。
+     *
+     * <p>RFC 7230 允许客户端发 absolute-form，反向代理也常这么干（把它当成"到上游的完整
+     * URL"）。本网关只认路径前缀，所以两种形态必须收敛到同一种。这里不做 URL 解码、
+     * 不改大小写，避免把本来合法的路径改坏；只剥 {@code scheme://authority}。</p>
+     */
+    static String normalizePath(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return raw;
+        }
+        String target = raw;
+        int sep = target.indexOf("://");
+        if (sep > 0) {
+            String scheme = target.substring(0, sep);
+            boolean httpLike = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)
+                    || "ws".equalsIgnoreCase(scheme) || "wss".equalsIgnoreCase(scheme);
+            if (httpLike) {
+                int slash = target.indexOf('/', sep + 3);
+                String authority = slash >= 0 ? target.substring(0, slash) : target;
+                target = slash >= 0 ? target.substring(slash) : "/";
+                // 每条连接都会新建嗅探器，用静态缓存保证一个上游只留一条日志
+                warnOnce("absolute-form:" + authority, Level.INFO,
+                        "Eagler 握手请求行为 absolute-form，已归一化为 origin-form：" + raw + " -> " + target);
+            }
+        }
+        if (target != null && !target.isEmpty() && target.charAt(0) != '/') {
+            target = "/" + target;
+        }
+        return target;
     }
 
     /**

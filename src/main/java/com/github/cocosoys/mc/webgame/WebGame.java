@@ -209,10 +209,14 @@ public final class WebGame extends JavaPlugin implements Listener {
         }
 
         int port = getServer().getPort();
-        getLogger().info("WebGame 已启用：页面 http://" + webGameConfig.getPublicHost() + ":"
-                + webGameConfig.getPublicPort(port) + webGameConfig.getPageFullUrl()
-                + " | 隧道 ws://" + webGameConfig.getPublicHost() + ":"
-                + webGameConfig.getPublicPort(port) + webGameConfig.getWsPath());
+        getLogger().info("WebGame 已启用：页面 " + webGameConfig.getPublicPageUrl(port)
+                + " | 隧道 " + webGameConfig.getPublicWsUrl(port));
+        if (webGameConfig.getPublicBase().isEmpty()) {
+            // 空值是合法状态（内网/直连），但反代或公网部署下贴出去的地址会是 127.0.0.1，
+            // 所以启动时指一下路：只改一行，不用碰其它配置。
+            getLogger().info("未配置 tunnel.public-base：对外地址按 server-ip 回退（内网/直连可忽略；"
+                    + "反代、CDN 或云沙箱部署请填一行，如 https://game.example.com）。");
+        }
     }
 
     @Override

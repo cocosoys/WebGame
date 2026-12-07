@@ -32,6 +32,8 @@ public final class WebGameConfig {
     private final String defaultUsername;
     private final String serverBrand;
     private final int maxConnectionsPerDevice;
+    /** public-base 只告警一次：status 是轮询接口，坏值不能每 5 秒刷一条日志。 */
+    private boolean publicBaseWarned;
 
     public WebGameConfig(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -54,6 +56,88 @@ public final class WebGameConfig {
     /** 对外端口固定跟随 server.properties 的 server-port。 */
     public int getPublicPort(int serverPort) {
         return serverPort;
+    }
+
+    /**
+     * {@code tunnel.public-base}（可选）：对外访问基址，形如
+     * {@code https://game.example.com}、{@code https://25574-xxxx.e2b.app}。
+     *
+     * <p>用于"对外域名与内网监听不一致"的场景（反代、CDN、云沙箱）。留空即回退
+     * {@code server-ip:server-port}，与旧版行为一致——所以直连/内网机器不用填任何东西。</p>
+     */
+    public String getPublicBase() {
+        String raw = plugin.getConfig().getString("tunnel.public-base", "");
+        return raw == null ? "" : raw.trim();
+    }
+
+    /**
+     * 对外 origin：{@code scheme://host[:port]}。
+     *
+     * <p>只用于"告诉玩家和管理端的地址"。它<b>不参与</b>后端连接、回环连接与监听绑定，
+     * 填错也不会把服务端流量引向内网；最坏情况只是页面上贴出的地址不可达。</p>
+     */
+    public String getPublicOrigin(int serverPort) {
+        String raw = getPublicBase();
+        String fallback = "http://" + getPublicHost() + ":" + serverPort;
+        if (raw.isEmpty()) {
+            return fallback;
+        }
+        java.net.URI uri;
+        try {
+            uri = new java.net.URI(raw);
+        } catch (Throwable t) {
+            warnPublicBase(raw, "不是合法的 URI（" + t.getMessage() + "）", fallback);
+            return fallback;
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null
+                || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+            warnPublicBase(raw, "scheme 必须是 http 或 https", fallback);
+            return fallback;
+        }
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) {
+            warnPublicBase(raw, "缺少主机名", fallback);
+            return fallback;
+        }
+        String lower = scheme.toLowerCase(java.util.Locale.ROOT);
+        boolean tls = "https".equals(lower);
+        int port = uri.getPort();
+        if (port <= 0) {
+            port = tls ? 443 : 80;
+        }
+        String path = uri.getPath();
+        if (path != null && !path.isEmpty() && !"/".equals(path)) {
+            // 页面与 WS 路径都是绝对路径：带前缀会拼出 /xxx/web/plugins/... 这种不存在的地址
+            warnPublicBase(raw, "路径部分被忽略（页面与 WS 路径固定为绝对路径）", null);
+        }
+        boolean defaultPort = (tls && port == 443) || (!tls && port == 80);
+        return lower + "://" + host + (defaultPort ? "" : ":" + port);
+    }
+
+    /** 对外 WS 地址：scheme 随 public-base 走（https→wss），留空则沿用 http→ws。 */
+    public String getPublicWsUrl(int serverPort) {
+        String origin = getPublicOrigin(serverPort);
+        String ws = origin.startsWith("https://")
+                ? "wss://" + origin.substring("https://".length())
+                : "ws://" + origin.substring("http://".length());
+        return ws + WS_PATH;
+    }
+
+    /** 对外游戏页地址（绝对 URL，供 ERP 直接复制给玩家）。 */
+    public String getPublicPageUrl(int serverPort) {
+        return getPublicOrigin(serverPort) + WEB_PLUGIN_PREFIX + PAGE_PATH;
+    }
+
+    /** public-base 有问题只告警一次，并把"回退到了什么"写进日志，便于现场判断。 */
+    private void warnPublicBase(String raw, String reason, String fallback) {
+        if (publicBaseWarned) {
+            return;
+        }
+        publicBaseWarned = true;
+        plugin.getLogger().warning("tunnel.public-base 无效（" + raw + "）：" + reason
+                + (fallback == null ? "" : "，对外地址已回退 " + fallback)
+                + "；页面内部仍按访问域名自适应，进服不受影响。");
     }
 
     public String getWsPath() {
