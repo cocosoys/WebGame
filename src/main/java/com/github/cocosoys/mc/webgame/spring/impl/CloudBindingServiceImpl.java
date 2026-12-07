@@ -1,0 +1,485 @@
+package com.github.cocosoys.mc.webgame.spring.impl;
+
+import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
+import com.github.cocosoys.mc.soyshttpovermc.util.TableDataInfo;
+import com.github.cocosoys.mc.webgame.WebGame;
+import com.github.cocosoys.mc.webgame.data.WebGameDataStore;
+import com.github.cocosoys.mc.webgame.spring.entity.CloudBinding;
+import com.github.cocosoys.mc.webgame.spring.service.CloudBindingService;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.logging.Logger;
+
+/**
+ * 绑定台账实现。
+ *
+ * <p>三个原则，都是被 {@code binding.rs} 那边的行为倒逼出来的：</p>
+ * <ol>
+ *   <li><b>地址先归一化再比</b>：{@code http://1.2.3.4:8080/}、{@code HTTP://1.2.3.4:8080}、
+ *       {@code http://1.2.3.4} 三种写法在云机侧只可能出来一种，但只要中间过一次手抄就会变；
+ *       归一化后同一条记录不会裂成三条。</li>
+ *   <li><b>冲突必须给非 2xx</b>：云机的绑定回调只看 HTTP 状态，200 就等于"口令已同步"。
+ *       把冲突包成 200 会让云机以为自己绑上了，而实际下发全是 401。</li>
+ *   <li><b>配置只存白名单</b>：{@code port}/{@code auth_token}/{@code dist} 这类自举项一旦
+ *       被下发，云机下次启动就换了端口或换了上报地址 —— 那等于远程把机器弄丢。</li>
+ * </ol>
+ */
+public class CloudBindingServiceImpl implements CloudBindingService {
+
+    private static final Logger LOG = Logger.getLogger(CloudBindingServiceImpl.class.getName());
+
+    /** 与 {@code crates/stream-server/src/binding.rs::PROFILE_KEYS} 逐项一致、同序。 */
+    private static final String[] INT_KEYS = {
+            "width", "height", "fps", "bitrate", "keyframe_secs", "repeat_every"
+    };
+    private static final String[] BOOL_KEYS = {"no_hdr"};
+    private static final String[] STR_KEYS = {
+            "video_codec", "encoder", "mode", "input_policy", "display", "taskbar", "mic_default_device"
+    };
+    /** 白名单全序（下发给云机的顺序，也是 ERP 表单的顺序）。 */
+    static final String[] ALL_KEYS = {
+            "width", "height", "fps", "bitrate", "keyframe_secs", "repeat_every",
+            "video_codec", "encoder", "mode", "input_policy", "display", "taskbar",
+            "no_hdr", "mic_default_device"
+    };
+
+    private final WebGame plugin;
+
+    public CloudBindingServiceImpl(WebGame plugin) {
+        this.plugin = plugin;
+    }
+
+    // ===== 云机侧 =====
+
+    @Override
+    public AjaxResult bind(Map<String, Object> body) {
+        try {
+            Map<String, Object> in = body == null ? new LinkedHashMap<>() : body;
+            String address = normalizeAddress(str(in.get("address")));
+            if (address.isEmpty()) {
+                return AjaxResult.error(400, "bind 缺少可用的 address（需 http://host:port）");
+            }
+            String token = str(in.get("token")).trim();
+            if (token.length() < 16) {
+                // 口令由云机生成，长度是约定的 32；太短说明调用方不是 cloud-stream
+                return AjaxResult.error(400, "bind 缺少有效的 token（>=16 字符）");
+            }
+            String machine = str(in.get("machine")).trim();
+            String name = str(in.get("name")).trim();
+            long since = num(in.get("since"));
+            long now = epoch();
+
+            List<CloudBinding> all = all();
+            CloudBinding current = byAddress(all, address);
+            boolean created = false;
+            if (current == null) {
+                current = new CloudBinding();
+                current.setAddress(address);
+                current.setMachine(machine);
+                current.setToken(token);
+                current.setServerName(name);
+                current.setSince(since > 0 ? since : now);
+                current.setRevision(1);
+                current.setProfile("");
+                current.setUpdatedAt(now);
+                store().save(current);
+                all.add(current);
+                created = true;
+            } else {
+                // 冲突判据只看机器名：同一地址上换了机器，说明 A 还绑着、B 来抢
+                if (!current.getMachine().isEmpty() && !machine.isEmpty()
+                        && !current.getMachine().equals(machine)) {
+                    LOG.warning("绑定冲突：地址 " + address + " 已属 " + current.getMachine()
+                            + "，拒绝 " + machine);
+                    return AjaxResult.error(409, "地址 " + address + " 已绑定到 " + current.getMachine()
+                            + "，需先在那台机器解绑或在 ERP 强拆");
+                }
+                if (!machine.isEmpty()) {
+                    current.setMachine(machine);
+                }
+                // 幂等重绑允许换口令：云机重装后本地状态没了，会带一把新的来
+                current.setToken(token);
+                if (!name.isEmpty()) {
+                    current.setServerName(name);
+                }
+                if (current.getSince() <= 0) {
+                    current.setSince(since > 0 ? since : now);
+                }
+                current.setUpdatedAt(now);
+                store().save(current);
+            }
+
+            // 一台机器只留一条关系：地址变了（E2B 重建/端口换了）时收敛旧记录，
+            // 否则台账上会长期挂着一台"已不存在"的机器，池选机还会选中它。
+            if (!machine.isEmpty()) {
+                for (CloudBinding other : new ArrayList<>(all)) {
+                    if (other == current || address.equals(other.getAddress())) {
+                        continue;
+                    }
+                    if (machine.equals(other.getMachine())) {
+                        store().delete(CloudBinding.class, other.getId());
+                        LOG.info("绑定收敛：机器 " + machine + " 换到 " + address
+                                + "，已移除旧记录 " + other.getAddress());
+                    }
+                }
+            }
+
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("address", address);
+            data.put("state", CloudBinding.STATE_BOUND);
+            data.put("revision", current.getRevision());
+            data.put("created", created);
+            LOG.info("云机绑定：" + address + " <- " + (machine.isEmpty() ? "?" : machine)
+                    + (created ? "（新建）" : "（更新）"));
+            return AjaxResult.success(created ? "绑定已登记" : "绑定已更新", data);
+        } catch (Throwable t) {
+            LOG.warning("绑定失败：" + t);
+            return AjaxResult.error("绑定失败：" + t.getMessage());
+        }
+    }
+
+    @Override
+    public AjaxResult unbind(Map<String, Object> body) {
+        try {
+            Map<String, Object> in = body == null ? new LinkedHashMap<>() : body;
+            String address = normalizeAddress(str(in.get("address")));
+            if (address.isEmpty()) {
+                return AjaxResult.error(400, "unbind 缺少可用的 address");
+            }
+            String machine = str(in.get("machine")).trim();
+            CloudBinding current = byAddress(all(), address);
+            if (current == null) {
+                // 幂等：已经没了就是解绑成功，别让云机因为一次重试卡在 sync_error 上
+                return AjaxResult.success("该地址未绑定", null);
+            }
+            if (!current.getMachine().isEmpty() && !machine.isEmpty()
+                    && !current.getMachine().equals(machine)) {
+                return AjaxResult.error(409, "地址 " + address + " 属于 " + current.getMachine()
+                        + "，拒绝 " + machine + " 的解约通知");
+            }
+            store().delete(CloudBinding.class, current.getId());
+            LOG.info("云机解绑：" + address + "（机器 " + current.getMachine() + "）");
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("address", address);
+            data.put("state", CloudBinding.STATE_UNBOUND);
+            return AjaxResult.success("已解绑", data);
+        } catch (Throwable t) {
+            return AjaxResult.error("解绑失败：" + t.getMessage());
+        }
+    }
+
+    @Override
+    public AjaxResult profile(String address, String cloudKey) {
+        try {
+            String addr = normalizeAddress(address);
+            if (addr.isEmpty()) {
+                return AjaxResult.error(400, "profile 缺少可用的 address");
+            }
+            CloudBinding current = byAddress(all(), addr);
+            if (current == null) {
+                return AjaxResult.error(404, "地址 " + addr + " 尚未绑定");
+            }
+            String key = cloudKey == null ? "" : cloudKey.trim();
+            if (current.getToken().isEmpty() || !current.getToken().equals(key)) {
+                return AjaxResult.error(401, "口令不匹配");
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("address", addr);
+            data.put("state", CloudBinding.STATE_BOUND);
+            data.put("revision", current.getRevision());
+            data.put("config", parseProfile(current.getProfile()));
+            return AjaxResult.success("ok", data);
+        } catch (Throwable t) {
+            return AjaxResult.error("下发失败：" + t.getMessage());
+        }
+    }
+
+    // ===== ERP 管理面 =====
+
+    @Override
+    public AjaxResult list() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (CloudBinding b : all()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", b.getId());
+            row.put("address", b.getAddress());
+            row.put("machine", b.getMachine());
+            row.put("serverName", b.getServerName());
+            row.put("tokenMask", mask(b.getToken()));
+            row.put("since", b.getSince());
+            row.put("revision", b.getRevision());
+            row.put("updatedAt", b.getUpdatedAt());
+            row.put("profile", parseProfile(b.getProfile()));
+            row.put("state", CloudBinding.STATE_BOUND);
+            rows.add(row);
+        }
+        return TableDataInfo.success(rows, rows.size());
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public AjaxResult saveProfile(Map<String, Object> body) {
+        try {
+            Map<String, Object> in = body == null ? new LinkedHashMap<>() : body;
+            String idText = str(in.get("id")).trim();
+            if (idText.isEmpty()) {
+                return AjaxResult.error(400, "缺少 id");
+            }
+            Long id;
+            try {
+                id = Long.valueOf(idText);
+            } catch (NumberFormatException e) {
+                return AjaxResult.error(400, "id 不是数字：" + idText);
+            }
+            CloudBinding target = null;
+            for (CloudBinding b : all()) {
+                if (id.equals(b.getId())) {
+                    target = b;
+                    break;
+                }
+            }
+            if (target == null) {
+                return AjaxResult.error(404, "绑定记录不存在：" + idText);
+            }
+            Object configObj = in.get("config");
+            Map<String, Object> config = configObj instanceof Map
+                    ? (Map<String, Object>) configObj : new LinkedHashMap<String, Object>();
+            target.setProfile(serializeProfile(config));
+            target.setRevision(target.getRevision() + 1);
+            target.setUpdatedAt(epoch());
+            store().save(target);
+            LOG.info("绑定配置已更新：" + target.getAddress() + " rev=" + target.getRevision());
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("revision", target.getRevision());
+            return AjaxResult.success("配置已保存（云机下次拉取生效）", data);
+        } catch (Throwable t) {
+            return AjaxResult.error("保存失败：" + t.getMessage());
+        }
+    }
+
+    @Override
+    public AjaxResult remove(String id) {
+        try {
+            if (id == null || id.trim().isEmpty()) {
+                return AjaxResult.error(400, "缺少 id");
+            }
+            Long key;
+            try {
+                key = Long.valueOf(id.trim());
+            } catch (NumberFormatException e) {
+                return AjaxResult.error(400, "id 不是数字：" + id);
+            }
+            CloudBinding target = null;
+            for (CloudBinding b : all()) {
+                if (key.equals(b.getId())) {
+                    target = b;
+                    break;
+                }
+            }
+            if (target == null) {
+                return AjaxResult.error(404, "绑定记录不存在：" + id);
+            }
+            store().delete(CloudBinding.class, target.getId());
+            LOG.info("管理员强拆绑定：" + target.getAddress());
+            return AjaxResult.success("已移除该绑定", null);
+        } catch (Throwable t) {
+            return AjaxResult.error("移除失败：" + t.getMessage());
+        }
+    }
+
+    // ===== 内部 =====
+
+    private WebGameDataStore store() {
+        return plugin.getDataStore();
+    }
+
+    private List<CloudBinding> all() {
+        // 台账文件可能还没被创建（插件刚升级上来）：读失败按"空台账"处理，
+        // 否则第一次 bind 会 500，而运维根本看不出是文件缺失还是逻辑错。
+        try {
+            List<CloudBinding> rows = store().select(CloudBinding.class);
+            return rows == null ? new ArrayList<CloudBinding>() : rows;
+        } catch (Throwable t) {
+            LOG.warning("读取绑定台账失败（按空处理）：" + t.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    private static CloudBinding byAddress(List<CloudBinding> rows, String address) {
+        for (CloudBinding b : rows) {
+            if (b != null && address.equals(b.getAddress())) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    /** 地址归一化：小写 scheme、去尾斜杠、补默认端口；不合法返回空串。 */
+    static String normalizeAddress(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String v = raw.trim();
+        while (v.endsWith("/")) {
+            v = v.substring(0, v.length() - 1);
+        }
+        int sep = v.indexOf("://");
+        if (sep <= 0) {
+            return "";
+        }
+        String scheme = v.substring(0, sep).toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            return "";
+        }
+        String rest = v.substring(sep + 3);
+        int slash = rest.indexOf('/');
+        String authority = slash < 0 ? rest : rest.substring(0, slash);
+        if (authority.isEmpty()) {
+            return "";
+        }
+        for (int i = 0; i < authority.length(); i++) {
+            if (Character.isWhitespace(authority.charAt(i))) {
+                return "";
+            }
+        }
+        int bracket = authority.indexOf(']');
+        int colon = authority.lastIndexOf(':');
+        boolean hasPort = colon > (authority.startsWith("[") ? bracket : -1);
+        if (!hasPort) {
+            authority = authority + ("https".equals(scheme) ? ":443" : ":80");
+        }
+        return scheme + "://" + authority;
+    }
+
+    private static Map<String, Object> parseProfile(String text) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (text == null || text.isEmpty()) {
+            return out;
+        }
+        for (String line : text.split("\n")) {
+            int eq = line.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = line.substring(0, eq).trim();
+            String value = line.substring(eq + 1).trim();
+            if (!isKey(key)) {
+                continue;
+            }
+            out.put(key, coerce(key, value));
+        }
+        // 按白名单顺序重排，保证云机侧看到的键序稳定
+        Map<String, Object> ordered = new LinkedHashMap<>();
+        for (String key : ALL_KEYS) {
+            if (out.containsKey(key)) {
+                ordered.put(key, out.get(key));
+            }
+        }
+        return ordered;
+    }
+
+    private static String serializeProfile(Map<String, Object> config) {
+        StringBuilder sb = new StringBuilder();
+        for (String key : ALL_KEYS) {
+            if (!config.containsKey(key)) {
+                continue;
+            }
+            Object value = config.get(key);
+            if (value == null) {
+                continue;
+            }
+            String text = String.valueOf(value).trim();
+            if (text.isEmpty()) {
+                continue;
+            }
+            if (isIntKey(key) && !text.matches("-?\\d+")) {
+                continue; // 非数字的宽度/帧率下发下去只会让云机启动失败
+            }
+            if (isBoolKey(key) && !"true".equalsIgnoreCase(text) && !"false".equalsIgnoreCase(text)) {
+                continue;
+            }
+            if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(key).append('=').append(text);
+        }
+        return sb.toString();
+    }
+
+    private static Object coerce(String key, String value) {
+        try {
+            if (isIntKey(key)) {
+                return Long.valueOf(value);
+            }
+            if (isBoolKey(key)) {
+                return Boolean.valueOf(value);
+            }
+        } catch (NumberFormatException ignored) {
+            // 坏值按字符串原样回给云机，让它在自己那边报错，而不是这里静默吞掉
+        }
+        return value;
+    }
+
+    private static boolean isKey(String key) {
+        for (String k : ALL_KEYS) {
+            if (k.equals(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isIntKey(String key) {
+        for (String k : INT_KEYS) {
+            if (k.equals(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBoolKey(String key) {
+        for (String k : BOOL_KEYS) {
+            if (k.equals(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String mask(String token) {
+        if (token == null || token.isEmpty()) {
+            return "";
+        }
+        if (token.length() <= 4) {
+            return "****";
+        }
+        return "****" + token.substring(token.length() - 4);
+    }
+
+    private static String str(Object v) {
+        return v == null ? "" : String.valueOf(v);
+    }
+
+    private static long num(Object v) {
+        if (v instanceof Number) {
+            return ((Number) v).longValue();
+        }
+        try {
+            return Long.parseLong(str(v).trim());
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
+    private static long epoch() {
+        return System.currentTimeMillis() / 1000L;
+    }
+}

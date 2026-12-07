@@ -1,0 +1,15 @@
+# 云机绑定台账（地址即主键）
+#
+# 由 POST /api/plugins/WebGame/cloud/bind 写入，由 ERP「云游戏设备 → 绑定」读取。
+# 手工编辑只在服务停服时安全：运行中插件持有内存态，下次保存会覆盖本文件。
+#
+# 一条记录的形态：
+#   - id: 1
+#     address: 'http://192.168.59.128:8080'
+#     machine: DESKTOP-0L2MMH3
+#     token: <云机生成的口令，勿外泄>
+#     serverName: 测试服
+#     since: 1765000000
+#     revision: 1
+#     profile: "width=1280\nheight=720\nfps=60"
+#     updatedAt: 1765000000

@@ -61,6 +61,13 @@ public class WebGameExpansion extends SoysExpansion {
         controllers.add(
                 new com.github.cocosoys.mc.webgame.spring.controller.WebGameCloudSessionController(
                         plugin.getCloudPlayService()));
+        // 绑定三端点：云机认领地址 → 服务端记账 → 按白名单下发配置。
+        // 与上报同源（匿名 + X-Cloud-Key），所以和数据目录一样要求先就绪。
+        if (plugin.getDataStore() != null) {
+            controllers.add(
+                    new com.github.cocosoys.mc.webgame.spring.controller.WebGameCloudBindingController(
+                            new com.github.cocosoys.mc.webgame.spring.impl.CloudBindingServiceImpl(plugin)));
+        }
         return controllers;
     }
 }

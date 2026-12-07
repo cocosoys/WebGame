@@ -61,3 +61,18 @@ CREATE TABLE IF NOT EXISTS `cloud-clients` (
   `package_id` BIGINT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 云机绑定台账：地址即主键（逻辑主键，`address` 唯一）
+CREATE TABLE IF NOT EXISTS `cloud-bindings` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `address` VARCHAR(255) NOT NULL,
+  `machine` VARCHAR(255) NULL,
+  `token` VARCHAR(255) NULL,
+  `server_name` VARCHAR(255) NULL,
+  `since` BIGINT NOT NULL DEFAULT 0,
+  `revision` BIGINT NOT NULL DEFAULT 1,
+  `profile` TEXT NULL,
+  `updated_at` BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cloud_binding_address` (`address`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

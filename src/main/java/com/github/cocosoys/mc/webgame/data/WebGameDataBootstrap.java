@@ -36,7 +36,8 @@ public final class WebGameDataBootstrap {
     private static final String[] YAML_FILES = {
             "data/eagler-clients.yml",
             "data/cloud-clients.yml",
-            "data/client-packages.yml"
+            "data/client-packages.yml",
+            "data/cloud-bindings.yml"
     };
 
     private WebGameDataBootstrap() {
@@ -123,7 +124,8 @@ public final class WebGameDataBootstrap {
         spec.setSchemaVersion(1);
         spec.setDataRoots(null); // 不把 YAML 默认文件复制到 SOYS 的全局 data
         spec.setSqlRoots(new String[]{"sql"});
-        spec.setTableClasses(new Class<?>[]{ClientVersion.class, CloudClient.class, ClientPackage.class});
+        spec.setTableClasses(new Class<?>[]{ClientVersion.class, CloudClient.class, ClientPackage.class,
+                com.github.cocosoys.mc.webgame.spring.entity.CloudBinding.class});
         spec.setSeedData(Arrays.asList(builtinPackage(), builtinClient("1")));
         DataHandle handle = api.getDataRegistration().register(plugin, spec);
         if (handle == null) {
