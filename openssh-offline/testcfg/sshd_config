@@ -1,0 +1,9 @@
+Port 22
+HostKey C:\Users\user\Desktop\WebGame\openssh-offline\testcfg\host_ed25519
+PubkeyAuthentication yes
+PasswordAuthentication no
+PermitRootLogin no
+AuthorizedKeysFile .ssh/authorized_keys
+Subsystem sftp sftp-server.exe
+Match Group administrators
+       AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys

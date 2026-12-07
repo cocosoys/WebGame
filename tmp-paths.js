@@ -1,0 +1,3 @@
+const http=require('http');
+const paths=['/web/plugins/WebGame/cloud/client/eagler/1/','/api/plugins/WebGame/cloud/client/eagler/1/','/cloud/client/eagler/1/index.html','/web/plugins/WebGame/eagler/1.12.2/index.html','/web/plugins/WebGame/eagler/1/index.html?user=x'];
+(async()=>{for(const p of paths){await new Promise(r=>{const s=Date.now();http.get({host:'127.0.0.1',port:25574,path:p,timeout:15000},res=>{let n=0;res.on('data',d=>n+=d.length);res.on('end',()=>{console.log(JSON.stringify({p,status:res.statusCode,bytes:n,ms:Date.now()-s,ct:res.headers['content-type']||''}));r();});}).on('error',e=>{console.log(JSON.stringify({p,err:e.code}));r();});});}})();

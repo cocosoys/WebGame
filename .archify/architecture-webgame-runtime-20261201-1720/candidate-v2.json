@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "WebGame 运行时架构",
+    "locale": "zh-CN",
+    "output": "webgame-runtime-architecture.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "external": { "label": "包外参与者" },
+        "backend": { "label": "插件内模块" },
+        "frontend": { "label": "浏览器页面" },
+        "database": { "label": "数据 / 制品" },
+        "security": { "label": "准入闸门" }
+      }
+    },
+    "views": [
+      {
+        "id": "view-ingame",
+        "label": "进服主链：页面 → 网关 → Paper",
+        "focus": ["player", "soys", "gate", "proto", "paper"],
+        "note": "页面和 WS 同一个端口，旧版本地址也能进"
+      },
+      {
+        "id": "view-cloud",
+        "label": "云游戏链：云机抓屏 → 网页解码",
+        "focus": ["cloudplay", "client", "encoder", "cloudpage"],
+        "note": "没有 GPU，全靠软件路径"
+      },
+      {
+        "id": "view-admin",
+        "label": "ERP 改的，就是网关读的那份数据",
+        "focus": ["erp", "api", "data"],
+        "note": "10 个控制器管版本、制品、云机、会话"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "player", "type": "external", "label": "玩家浏览器", "sublabel": "Eagler 页面",
+      "pos": [20, 70], "size": [140, 64],
+      "explanation": "不用装 Java、不用装客户端：打开网页，浏览器里跑一个 WebGL 版 Minecraft，通过 WebSocket 连到插件。"
+    },
+    {
+      "id": "soys", "type": "backend", "label": "SOYS 接入层", "sublabel": "页面 + WS 同端口",
+      "pos": [230, 70], "size": [140, 64],
+      "explanation": "插件自己起的 HTTP/WS 服务：/eagler/ 发页面，/eagler 收 WS，/cloud/ 发播放页，/api/plugins/WebGame 给 ERP 用。同端口同源，省掉证书和跨域问题。"
+    },
+    {
+      "id": "gate", "type": "security", "label": "版本准入闸门", "sublabel": "别名归一化 + 停用拒绝",
+      "pos": [440, 70], "size": [140, 64],
+      "explanation": "请求里带的版本可能是 1.12.2、test、1122 这种旧地址，也可能是自增 id。闸门查 aliases 表把它归一成一个真实版本，再判断启用、文件是否齐；停用的版本回说明页，不是 404。"
+    },
+    {
+      "id": "proto", "type": "backend", "label": "Eagler 协议桥", "sublabel": "EaglerX → MC 回环",
+      "pos": [650, 70], "size": [140, 64],
+      "explanation": "把 Eagler 自己的帧封包翻译成 Minecraft 协议数据，走一条本地回环 TCP 连接喂给服务端，等于在服务端看来就是一个普通玩家登录。"
+    },
+    {
+      "id": "paper", "type": "external", "label": "Paper 1.12.2", "sublabel": "真实服务端",
+      "pos": [860, 70], "size": [140, 64],
+      "explanation": "世界、区块、实体、插件生态都在这边，网页客户端只是它的另一个入口。"
+    },
+    {
+      "id": "cloudpage", "type": "frontend", "label": "云游戏播放页", "sublabel": "WebCodecs 解码",
+      "pos": [230, 290], "size": [140, 64],
+      "explanation": "浏览器里只做两件事：把收到的 H.264 帧交给 WebCodecs 解出画面，把鼠标键盘事件按协议回传。"
+    },
+    {
+      "id": "encoder", "type": "backend", "label": "串流编码", "sublabel": "x11grab + libx264",
+      "pos": [440, 290], "size": [140, 64],
+      "explanation": "云机上没有 GPU：ffmpeg 从虚拟显示器抓屏，软件编码成 H.264 Annex-B，按帧加头后推给网页。瓶颈就在这里，帧率和清晰度都是它决定的。"
+    },
+    {
+      "id": "client", "type": "external", "label": "云机 MC 实例", "sublabel": "Xvfb 虚拟屏",
+      "pos": [650, 290], "size": [140, 64],
+      "explanation": "跑在云机上的原版 1.12.2 客户端，画面输出到一块虚拟显示器，没人真的在看那块屏——它只负责渲染，给抓屏用。"
+    },
+    {
+      "id": "cloudplay", "type": "backend", "label": "云游戏调度", "sublabel": "池 / 会话 / 心跳",
+      "pos": [860, 290], "size": [140, 64],
+      "explanation": "决定谁来跑、跑哪台：按池匹配云机、下发启动、收心跳判活、把会话推进到 workspace / jvm / join / screen 四个阶段，异常时回收。"
+    },
+    {
+      "id": "erp", "type": "frontend", "label": "ERP 控制台", "sublabel": "Vue 前端",
+      "pos": [20, 470], "size": [140, 64],
+      "explanation": "版本、别名、制品、云机、会话、配置都在这里改；页面本身也是插件发出来的，不单独部署。"
+    },
+    {
+      "id": "api", "type": "backend", "label": "ERP 接口", "sublabel": "10 个 REST 控制器",
+      "pos": [230, 470], "size": [140, 64],
+      "explanation": "客户端、制品、云机、云制品、上报、会话、配置、状态、游玩统计——管理动作都收在这里，和进服链路共用同一份数据。"
+    },
+    {
+      "id": "data", "type": "database", "label": "数据与制品", "sublabel": "YAML + packages/",
+      "pos": [440, 470], "size": [140, 64],
+      "explanation": "eagler-clients.yml 记版本与别名，client-packages.yml 记制品，cloud-clients.yml 记云机；客户端包本身放在 packages/ 下。ERP 写、网关读，中间没有第二份副本。"
+    }
+  ],
+  "connections": [
+    { "id": "open", "from": "player", "to": "soys", "label": "打开页面" },
+    { "id": "ws", "from": "soys", "to": "gate", "label": "WS /eagler" },
+    { "id": "admit", "from": "gate", "to": "proto", "label": "准入放行" },
+    { "id": "loopback", "from": "proto", "to": "paper", "label": "回环 TCP" },
+    { "id": "page", "from": "soys", "to": "cloudpage", "label": "下发播放页", "fromSide": "bottom", "toSide": "top" },
+    { "id": "start", "from": "cloudplay", "to": "client", "label": "启动 / 心跳" },
+    { "id": "capture", "from": "client", "to": "encoder", "label": "X11 抓屏" },
+    { "id": "h264", "from": "encoder", "to": "cloudpage", "label": "H.264", "variant": "emphasis" },
+    { "id": "rest", "from": "erp", "to": "api", "label": "REST" },
+    { "id": "store", "from": "api", "to": "data", "label": "读写" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "进服这一段",
+      "items": [
+        "页面和 WS 共用一个端口，浏览器看着就是同源",
+        "版本先按别名归一化，停用版本给说明页而不是 404",
+        "协议桥把帧转成回环 TCP，服务端当普通登录处理"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "云游戏这一段",
+      "items": [
+        "云机跑真客户端，画面落在 Xvfb 虚拟屏上",
+        "x11grab 抓屏 + libx264 软件编码，全程无 GPU",
+        "H.264 走 WS 到网页，WebCodecs 解码出画"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "管理与数据",
+      "items": [
+        "10 个控制器管版本、制品、云机、会话、配置与统计",
+        "数据落 YAML 与 packages/，没有第二个副本",
+        "ERP 改的别名和开关，就是网关准入读的那份"
+      ]
+    }
+  ]
+}
+

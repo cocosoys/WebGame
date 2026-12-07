@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eagler 网页版 · 选择版本</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 0%,#1f2a44 0%,#0d1220 60%,#070a12 100%);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#e8edf7}
+.wrap{width:100%;max-width:900px;padding:40px 24px 56px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:34px}
+.brand{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;letter-spacing:.5px;color:#c7d2ea}
+.brand .logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#4f8cff,#7c5cff);display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;color:#fff}
+.back{color:#8f9bb3;text-decoration:none;font-size:13px;padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.10);transition:border-color .15s ease,color .15s ease}
+.back:hover{color:#cfe0ff;border-color:#4f8cff}
+h1{margin:0 0 8px;font-size:30px;font-weight:600;letter-spacing:1px}
+.sub{margin:0 0 28px;color:#8f9bb3;font-size:14px;line-height:1.7}
+.sec{margin:26px 0 12px;color:#8f9bb3;font-size:13px;letter-spacing:1px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+.card{display:block;padding:18px 20px;border-radius:14px;text-decoration:none;color:inherit;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);transition:transform .15s ease,border-color .15s ease,background .15s ease}
+.card:hover{transform:translateY(-3px);border-color:#4f8cff;background:rgba(79,140,255,.10)}
+.card-default{border-color:rgba(103,194,58,.5)}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card-name{font-size:16px;font-weight:600}
+.badge{font-size:11px;padding:2px 8px;border-radius:999px;background:#67c23a;color:#08130a;white-space:nowrap}
+.badge-blue{background:#4f8cff;color:#08122a}
+.badge-dim{background:rgba(255,255,255,.10);color:#c7d2ea}
+.dot{width:8px;height:8px;border-radius:50%;background:#67c23a;flex:none}
+.dot.off{background:#7c879c}
+.dot.warn{background:#e6a23c}
+.dot.err{background:#f56c6c}
+.card-meta{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;color:#9aa6bd;font-size:12px}
+.card-meta span{padding:2px 8px;border-radius:6px;background:rgba(255,255,255,.06)}
+.card-meta span.live{color:#9fe0a8}
+.statusline{display:flex;align-items:center;gap:6px;font-size:12px;color:#9aa6bd}
+.empty{padding:32px;text-align:center;color:#8f9bb3;border:1px dashed rgba(255,255,255,.15);border-radius:14px}
+.foot{margin-top:40px;text-align:center;color:#5f6b83;font-size:12px}
+@media (max-width:640px){.wrap{padding:28px 16px 40px}h1{font-size:24px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="topbar"><div class="brand"><span class="logo">W</span><span>WebGame</span></div><a class="back" href="http://192.168.59.129:25574/web/plugins/WebGame/play/">← 选择游戏方式</a></div><h1>Eagler 网页版</h1>
+<p class="sub">浏览器直连服务器，不需要云主机、也不用安装客户端。选择一个版本开始游戏。</p>
+<div class="sec">客户端版本 · 1 个</div>
+<div class="grid"><a class="card card-default" href="http://192.168.59.129:25574/web/plugins/WebGame/eagler/1.12.2/"><div class="card-head"><span class="card-name">1.12.2 内置客户端</span><span class="badge">默认</span></div><div class="card-meta"><span>MC 1.12.2</span><span>版本 1.12.2</span><span>内置</span></div></a></div>
+<div class="foot">WebGame · Eagler 网页版</div>
+</div>
+</body>
+</html>

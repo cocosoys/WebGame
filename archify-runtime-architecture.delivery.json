@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "d731c94c-5683-4fc8-9384-af56044b83e7",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\Users\\user\\Desktop\\WebGame\\.archify\\architecture-archify-runtime-20261201-1635\\candidate.json",
+  "output": "C:\\Users\\user\\Desktop\\WebGame\\archify-runtime-architecture.html",
+  "specification": {
+    "sha256": "adafdc889c8624906e936a77e778822d11fc3d92ffab7fff0110502a3f4a74ff",
+    "bytes": 5093
+  },
+  "artifact": {
+    "sha256": "7dd833776ac8a7e7d7a0fe1b836b557aeb5574bc78b513693979ddb6410dbe3c",
+    "bytes": 956138
+  }
+}

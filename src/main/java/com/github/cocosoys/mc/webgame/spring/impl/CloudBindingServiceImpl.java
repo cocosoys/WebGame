@@ -339,9 +339,32 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             target.setUpdatedAt(epoch());
             store().save(target);
             LOG.info("绑定配置已更新：" + target.getAddress() + " rev=" + target.getRevision());
+            // 保存之后立刻推一次 `binding/bind`：云机不轮询，它只在"被推"或
+            // "重新绑定"时拉配置。少了这一步，界面写的"云机下次拉取生效"就
+            // 永远不会到来 —— 端到端跑的时候正是卡在这里（台账 revision 涨了，
+            // 云机那份 stream-config.toml 一动没动）。
+            String note = "配置已保存（云机下次拉取生效）";
+            try {
+                String server = plugin.getWebGameConfig().getPublicOrigin(plugin.getServer().getPort());
+                if (server != null && server.startsWith("http://")) {
+                    String pushBody = "{\"server\":\"" + jsonEscape(server) + "\",\"name\":\""
+                            + jsonEscape(serverName()) + "\"}";
+                    CloudControlClient.Result pushed = CloudControlClient.control(
+                            target.getAddress(), "binding/bind", pushBody, "",
+                            trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+                    note = pushed.ok
+                            ? "配置已下发云机，重启云机后生效"
+                            : "配置已保存；推送云机失败（" + pushed.error + "），云机重建绑定时再拉";
+                } else {
+                    note = "配置已保存；本服对外地址不是 http://，无法主动推送云机";
+                }
+            } catch (Throwable pushError) {
+                LOG.warning("配置推送云机失败：" + target.getAddress() + " -> " + pushError.getMessage());
+                note = "配置已保存；推送云机失败（" + pushError.getMessage() + "）";
+            }
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("revision", target.getRevision());
-            return AjaxResult.success("配置已保存（云机下次拉取生效）", data);
+            return AjaxResult.success(note, data);
         } catch (Throwable t) {
             return AjaxResult.error("保存失败：" + t.getMessage());
         }

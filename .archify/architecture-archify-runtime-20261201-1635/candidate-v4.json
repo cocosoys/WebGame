@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Archify 运行时架构",
+    "locale": "zh-CN",
+    "output": "archify-runtime-architecture.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "external": { "label": "包外参与者" },
+        "backend": { "label": "包内模块" },
+        "frontend": { "label": "浏览器产物" },
+        "database": { "label": "契约 / 存档" },
+        "security": { "label": "校验闸门" }
+      }
+    },
+    "views": [
+      {
+        "id": "view-input",
+        "label": "从一句话到 candidate.json",
+        "focus": ["user", "agent", "ir"],
+        "note": "Agent 只写结构，不排坐标"
+      },
+      {
+        "id": "view-gates",
+        "label": "两道闸门：先校验，再实测",
+        "focus": ["cli", "validate", "check"],
+        "note": "任一不通过就中止，不交付"
+      },
+      {
+        "id": "view-output",
+        "label": "产物如何被读、被导出",
+        "focus": ["template", "html", "browser"],
+        "note": "一个文件带走全部交互"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "user", "type": "external", "label": "提问者", "sublabel": "描述 / 仓库 / 图",
+      "pos": [20, 70], "size": [140, 64],
+      "explanation": "入口只有一句自然语言：要画什么系统、要回答什么问题。也可以直接丢一个仓库或一段 Mermaid。"
+    },
+    {
+      "id": "agent", "type": "external", "label": "编码 Agent", "sublabel": "Claude Code · Codex",
+      "pos": [220, 70], "size": [140, 64],
+      "explanation": "Agent 负责理解语义、决定图类型、写类型化 JSON。它不碰像素坐标，所以换个 Agent 也不会画出两种风格。"
+    },
+    {
+      "id": "ir", "type": "database", "label": "candidate.json", "sublabel": "类型化 JSON IR",
+      "pos": [420, 70], "size": [140, 64],
+      "explanation": "图中的节点、关系、边界、卡片都在这份 JSON 里，不含任何坐标数字。它是可以 diff、可以复用的中间表示。"
+    },
+    {
+      "id": "cli", "type": "backend", "label": "archify CLI", "sublabel": "bin/archify.mjs",
+      "pos": [620, 70], "size": [140, 64],
+      "explanation": "finalize 一条命令依次跑校验、渲染、产物检查与真浏览器检查；任何一步不过就停下来，不产出半成品。"
+    },
+    {
+      "id": "validate", "type": "security", "label": "结构与语义校验", "sublabel": "validate · 严格 check",
+      "pos": [820, 70], "size": [140, 64],
+      "explanation": "按对应图表类型的 JSON Schema 检查字段、枚举与必填项，再查语义：悬空的关系、匿名节点、错误的方向都会在这里被拦下。"
+    },
+    {
+      "id": "renderer", "type": "backend", "label": "类型渲染器", "sublabel": "按 diagram_type 分派",
+      "pos": [820, 290], "size": [140, 64],
+      "explanation": "十种图各有自己的编译器：架构图算分层与边界，时序图算泳道与时间轴，生命周期图算状态机布局。"
+    },
+    {
+      "id": "geometry", "type": "backend", "label": "几何与路由", "sublabel": "renderers/shared",
+      "pos": [620, 290], "size": [140, 64],
+      "explanation": "所有折线、转角、标签位置都在这一层统一计算：避让节点、别压别的线、给文字留出净空。"
+    },
+    {
+      "id": "template", "type": "frontend", "label": "Viewer 模板", "sublabel": "template.html",
+      "pos": [420, 290], "size": [140, 64],
+      "explanation": "把画好的 SVG 和交互数据注入同一个模板，得到带主题、缩放、检索、追踪的阅读器。"
+    },
+    {
+      "id": "html", "type": "frontend", "label": "单文件 HTML", "sublabel": "无依赖 · 离线可读",
+      "pos": [220, 290], "size": [140, 64],
+      "explanation": "一个文件就是全部：样式、脚本、图形都内联。发给别人，交互跟着一起走。"
+    },
+    {
+      "id": "browser", "type": "external", "label": "读者浏览器", "sublabel": "缩放 · 检索 · 导出",
+      "pos": [20, 290], "size": [140, 64],
+      "explanation": "打开就能平移缩放、按名字检索节点、沿着一条关系追上下游，还能导出图片或视频。"
+    },
+    {
+      "id": "check", "type": "security", "label": "真实浏览器实测", "sublabel": "不过即中止",
+      "pos": [220, 480], "size": [150, 68],
+      "explanation": "用真的 Chrome/Edge 打开产物，在 1440/1600/1920/2048 四个宽度下量文字投影尺寸、检查横向溢出、验证深色与浅色主题，都过了才允许交付。"
+    }
+  ],
+  "connections": [
+    { "id": "ask", "from": "user", "to": "agent", "label": "需求" },
+    { "id": "author", "from": "agent", "to": "ir", "label": "写 IR" },
+    { "id": "finalize", "from": "ir", "to": "cli", "label": "运行" },
+    { "id": "gate-one", "from": "cli", "to": "validate", "label": "① 校验" },
+    { "id": "pass", "from": "validate", "to": "renderer", "label": "通过才渲染", "fromSide": "bottom", "toSide": "top", "variant": "emphasis" },
+    { "id": "layout", "from": "renderer", "to": "geometry", "label": "布局" },
+    { "id": "inject", "from": "geometry", "to": "template", "label": "注入" },
+    { "id": "serialize", "from": "template", "to": "html", "label": "序列化" },
+    { "id": "open", "from": "html", "to": "browser", "label": "打开" },
+    { "id": "gate-two", "from": "html", "to": "check", "label": "② 实测", "fromSide": "bottom", "toSide": "top" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "输入可以是任何东西",
+      "items": [
+        "一句话描述就能出图，不必先有仓库",
+        "给仓库则 Agent 先读源码，再把证据挂到节点上",
+        "Mermaid 流程图 / 时序 / 状态图会被重写成原生拓扑，不照抄它的样式"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "为什么不容易画歪",
+      "items": [
+        "Agent 只写节点、关系、边界，坐标交给渲染器算",
+        "几何层统一做分层、折线避让与标签净空",
+        "校验与真浏览器检查都在本机 Node 进程内跑完，不过就中止"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "拿到手能做什么",
+      "items": [
+        "单文件自带深 / 浅色、缩放、检索与沿边追踪",
+        "可导出 SVG、PNG、WebM 与 1200×630 分享卡",
+        "Code Analysis 另出耦合约环与热点的源码工作台"
+      ]
+    }
+  ]
+}
