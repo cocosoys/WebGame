@@ -48,4 +48,25 @@ public class WebGameCloudBindingAdminController {
     public AjaxResult remove(@RequestParam(name = "id", required = true) String id) {
         return bindingService.remove(id);
     }
+
+    /**
+     * 发起绑定：ERP 的「新增云游戏客户端」填完地址后调这里。
+     *
+     * <p>没有单独的"绑定页"：地址就是绑定关系本身，填地址的那一步就是绑定。
+     * 这个端点只负责把本服推给云机，台账等云机回调。</p>
+     */
+    @ApiName("发起云机绑定")
+    @ApiPermission("webgame.erp.cloudclients.edit")
+    @PostMapping("/request")
+    public AjaxResult request(@RequestParam(name = "address", required = true) String address) {
+        return bindingService.requestBind(address);
+    }
+
+    /** 解约：先推 {@code binding/unbind} 给云机，送达后才删台账。 */
+    @ApiName("解约云机绑定")
+    @ApiPermission("webgame.erp.cloudclients.delete")
+    @PostMapping("/release")
+    public AjaxResult release(@RequestParam(name = "id", required = true) String id) {
+        return bindingService.release(id);
+    }
 }

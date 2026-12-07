@@ -37,4 +37,22 @@ public interface CloudBindingService {
 
     /** 管理员强拆（云机不会收到通知，下次心跳/解约时自然失效）。 */
     AjaxResult remove(String id);
+
+    /**
+     * ERP 发起绑定：把"我是哪台服务器"推给云机（{@code POST /api/v1/control/binding/request}）。
+     *
+     * <p>这是"未绑定即可完成绑定"的另一半：ERP 里填的是云机地址，云机据此连回本服
+     * 并生成口令。台账**不在这里写** —— 只有云机的回调能写，否则一条从未送达的
+     * 请求会留下一条看起来已绑定的记录。</p>
+     */
+    AjaxResult requestBind(String address);
+
+    /**
+     * ERP 解约：先推 {@code binding/unbind} 给云机，成功后才删台账。
+     *
+     * <p>顺序不能反。先删台账再推，一旦推送失败，云机还认为"我归属于某服"，
+     * 而服务端已经不认识它 —— 下次它来 bind 就会被当成一台陌生机器。
+     * 推失败时台账留着，运维可以重试。</p>
+     */
+    AjaxResult release(String id);
 }

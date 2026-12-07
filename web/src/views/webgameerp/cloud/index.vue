@@ -34,6 +34,12 @@
           关掉 cloud.same-port-relay 后回退为直连跳转。
         </span>
       </el-col>
+      <el-col :span="24" style="margin-top: 4px">
+        <span class="entry-hint">
+          绑定 = 填地址：保存设备地址时向云机发起认领，口令由云机生成并回调写入台账（页面永不显示明文）；
+          「解约」先通知云机清空归属，送达后才删除台账。
+        </span>
+      </el-col>
       <el-col :span="24" style="margin-top: 8px">
         <span class="entry-hint">管理范围：</span>
         <el-select
@@ -87,6 +93,35 @@
             <span v-else-if="scope.row.version">v{{ scope.row.version }}</span>
             <span v-else>—</span>
           </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="云机归属" align="center" min-width="180">
+        <template slot-scope="scope">
+          <template v-if="bindingOf(scope.row)">
+            <el-tag size="mini" type="success">已绑定</el-tag>
+            <div class="runtime-hint" :title="bindingOf(scope.row).address">
+              {{ bindingOf(scope.row).machine || '未上报机器名' }}
+            </div>
+            <el-button
+              type="text"
+              size="mini"
+              style="color: #f56c6c"
+              :loading="bindingBusyId === String(bindingOf(scope.row).id)"
+              @click="handleRelease(scope.row)"
+            >解约</el-button>
+          </template>
+          <template v-else>
+            <el-tag size="mini" type="info">未绑定</el-tag>
+            <div>
+              <el-button
+                type="text"
+                size="mini"
+                :disabled="!scope.row.address"
+                :loading="bindingBusyId === 'new-' + scope.row.id"
+                @click="handleBind(scope.row)"
+              >绑定</el-button>
+            </div>
+          </template>
         </template>
       </el-table-column>
       <el-table-column label="别名（门牌）" align="center" min-width="180">
@@ -352,7 +387,10 @@ import {
   refreshAllCloudClients,
   updateCloudClientKey,
   pushCloudClientUpdate,
-  listClientPackages
+  listClientPackages,
+  listCloudBindings,
+  requestCloudBinding,
+  releaseCloudBinding
 } from '@/api/erp'
 import Sortable from 'sortablejs'
 
@@ -392,7 +430,10 @@ export default {
       cloudPackages: [],
       pushVisible: false,
       pushTarget: {},
-      pushPackageId: ''
+      pushPackageId: '',
+      /** 绑定台账：按地址与设备记录对齐，不按设备 ID（地址才是绑定的键）。 */
+      bindings: [],
+      bindingBusyId: ''
     }
   },
   computed: {
@@ -430,6 +471,7 @@ export default {
     getList() {
       this.loading = true
       this.loadScopes()
+      this.loadBindings()
       listCloudClients(this.scope).then(res => {
         const data = res.data || {}
         this.destroySortable()
@@ -440,6 +482,96 @@ export default {
       }).finally(() => {
         this.loading = false
       })
+    },
+    /**
+     * 绑定台账。
+     *
+     * 与设备列表分开取、失败也不影响列表：台账读不到时页面应该显示"未绑定"
+     * 而不是整页空白 —— 台账文件刚升级上来时确实可能还不存在。
+     */
+    loadBindings() {
+      listCloudBindings().then(res => {
+        const data = res.data || {}
+        this.bindings = data.rows || []
+      }).catch(() => {
+        this.bindings = []
+      })
+    },
+    /**
+     * 与后端 `CloudBindingServiceImpl.normalizeAddress` 同口径：
+     * 小写 scheme、去尾斜杠、补 80/443。两边不一致的后果是"看起来已绑定、
+     * 实际查不到" —— 所以这里刻意重复一遍，而不是在页面上做模糊匹配。
+     */
+    normalizeAddress(raw) {
+      let v = (raw || '').trim()
+      while (v.endsWith('/')) v = v.slice(0, -1)
+      const sep = v.indexOf('://')
+      if (sep <= 0) return ''
+      const scheme = v.slice(0, sep).toLowerCase()
+      if (scheme !== 'http' && scheme !== 'https') return ''
+      let rest = v.slice(sep + 3)
+      if (!rest || /\s/.test(rest)) return ''
+      const cut = rest.indexOf('/')
+      if (cut >= 0) rest = rest.slice(0, cut)
+      if (!rest) return ''
+      const hasPort = /:\d+$/.test(rest)
+      if (!hasPort) rest += scheme === 'https' ? ':443' : ':80'
+      return `${scheme}://${rest}`
+    },
+    addressOf(row) {
+      return this.normalizeAddress(row && row.address)
+    },
+    bindingOf(row) {
+      const addr = this.addressOf(row)
+      if (!addr) return null
+      return this.bindings.find(b => this.normalizeAddress(b.address) === addr) || null
+    },
+    /** 新增/编辑弹窗里的地址：与设备记录同一条拼法。 */
+    formAddress(form) {
+      if (!form || !form.ip || !form.port) return ''
+      return this.normalizeAddress(
+        `${form.tls === true ? 'https' : 'http'}://${form.ip}:${form.port}`
+      )
+    },
+    handleBind(row) {
+      const address = this.addressOf(row)
+      if (!address) {
+        this.$message.error('该条目没有可用地址（ip:port），先在「编辑」里补上')
+        return
+      }
+      this.bindingBusyId = 'new-' + row.id
+      requestCloudBinding(address).then(res => {
+        this.$modal.msgSuccess(res.msg || '已发起绑定')
+        setTimeout(this.loadBindings, 1500)
+      }).catch(err => {
+        this.$message.warning(
+          '绑定未完成：' + ((err && (err.msg || err.message)) || '云机未响应')
+        )
+      }).finally(() => {
+        this.bindingBusyId = ''
+      })
+    },
+    handleRelease(row) {
+      const binding = this.bindingOf(row)
+      if (!binding) return
+      this.$confirm(
+        `解约会通知 ${binding.address} 清空归属，送达后才删除台账；` +
+          '之后这台云机回到“未绑定”，任何服务器都能再次认领。是否继续？',
+        '解约确认',
+        { type: 'warning', confirmButtonText: '解约', cancelButtonText: '取消' }
+      ).then(() => {
+        this.bindingBusyId = String(binding.id)
+        releaseCloudBinding(binding.id).then(res => {
+          this.$modal.msgSuccess(res.msg || '已解约')
+          this.loadBindings()
+        }).catch(err => {
+          this.$message.warning(
+            '解约未完成：' + ((err && (err.msg || err.message)) || '通知未送达')
+          )
+        }).finally(() => {
+          this.bindingBusyId = ''
+        })
+      }).catch(() => {})
     },
     loadScopes() {
       listCloudClientScopes().then(res => {
@@ -613,9 +745,27 @@ export default {
         this.$modal.msgSuccess(res.msg || '已保存')
         this.editVisible = false
         this.getList()
+        // 地址就是绑定关系：保存完地址顺手认领，不让运维再点一次「绑定」。
+        // 地址已被认领时不再推 —— 那等于把机器从别处抢过来，必须人工决定。
+        this.bindAfterSave(this.formAddress(payload))
       } finally {
         this.editSaving = false
       }
+    },
+    bindAfterSave(address) {
+      if (!address) return
+      if (this.bindings.some(b => this.normalizeAddress(b.address) === address)) {
+        return
+      }
+      requestCloudBinding(address).then(res => {
+        this.$message.success(res.msg || '已向云机发起绑定')
+        setTimeout(this.loadBindings, 1500)
+      }).catch(err => {
+        this.$message.warning(
+          '设备已保存，但绑定未完成：' +
+            ((err && (err.msg || err.message)) || '云机未响应')
+        )
+      })
     },
     runtimeLabel(status) {
       return {
@@ -777,9 +927,23 @@ export default {
           '旧 ID 的页面/别名/直播前缀会一并清理。',
         '删除确认',
         { type: 'warning', confirmButtonText: '删除旧记录', cancelButtonText: '取消' }
-      ).then(() => deleteCloudClient(row.id)).then(res => {
-        this.$modal.msgSuccess(res.msg || '已删除')
-        this.getList()
+      ).then(() => {
+        const binding = this.bindingOf(row)
+        const removeRecord = () => deleteCloudClient(row.id).then(res => {
+          this.$modal.msgSuccess(res.msg || '已删除')
+          this.getList()
+        })
+        if (!binding) {
+          return removeRecord()
+        }
+        // 先解约再删设备：反过来的话，页面上就再也没有入口能通知这台云机，
+        // 它会一直以为"我归属于某服"，而那个服已经不认识它。
+        return releaseCloudBinding(binding.id).then(removeRecord).catch(err => {
+          this.$message.error(
+            '解约通知未送达，设备未删除：' +
+              ((err && (err.msg || err.message)) || '云机未响应')
+          )
+        })
       }).catch(() => {})
     },
     openPage(row) {

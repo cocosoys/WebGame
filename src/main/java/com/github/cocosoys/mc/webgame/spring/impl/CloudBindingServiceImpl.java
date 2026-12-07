@@ -6,6 +6,7 @@ import com.github.cocosoys.mc.webgame.WebGame;
 import com.github.cocosoys.mc.webgame.data.WebGameDataStore;
 import com.github.cocosoys.mc.webgame.spring.entity.CloudBinding;
 import com.github.cocosoys.mc.webgame.spring.service.CloudBindingService;
+import com.github.cocosoys.mc.webgame.web.cloud.CloudControlClient;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -201,6 +202,91 @@ public class CloudBindingServiceImpl implements CloudBindingService {
     // ===== ERP 管理面 =====
 
     @Override
+    public AjaxResult requestBind(String address) {
+        try {
+            String target = normalizeAddress(address);
+            if (target.isEmpty()) {
+                return AjaxResult.error(400, "云机地址不合法（形如 http://host:port）：" + address);
+            }
+            // 游戏服自己报给云机的地址：优先 tunnel.public-base，留空回退 server-ip。
+            // 云机侧 binding.rs 的 normalize 只收 http://（明文是刻意选择：口令会走这条
+            // 通道回来的反方向，https 静默降级比报错更糟），所以这里提前拦一次，
+            // 让运维看到"为什么 ERP 里填完没反应"，而不是去翻云机日志。
+            String server;
+            try {
+                server = plugin.getWebGameConfig()
+                        .getPublicOrigin(plugin.getServer().getPort());
+            } catch (Throwable t) {
+                return AjaxResult.error("读取对外地址失败：" + t.getMessage());
+            }
+            if (server == null || server.trim().isEmpty()) {
+                return AjaxResult.error("本服对外地址为空，无法完成绑定");
+            }
+            if (!server.startsWith("http://")) {
+                return AjaxResult.error(
+                        "本服对外地址是 " + server + "，而云机的绑定只接受 http://："
+                                + "请把 tunnel.public-base 配成 http 地址（或直接填内网 ip:port）后重试");
+            }
+            String body = "{\"server\":\"" + jsonEscape(server) + "\",\"name\":\""
+                    + jsonEscape(serverName()) + "\"}";
+            CloudControlClient.Result r = CloudControlClient.control(
+                    target, "binding/request", body, "",
+                    trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            if (!r.ok) {
+                LOG.warning("绑定请求未送达 " + target + "：" + r.error);
+                return AjaxResult.error("云机未接受绑定：" + r.error);
+            }
+            LOG.info("已向云机发起绑定：" + target + " -> " + server);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("address", target);
+            data.put("server", server);
+            // 台账由云机的回调写入；这里只是把"请求已送达"和"等回调"分开说清楚。
+            return AjaxResult.success("云机已接受绑定，口令同步后会出现在台账里", data);
+        } catch (Throwable t) {
+            return AjaxResult.error("发起绑定失败：" + t.getMessage());
+        }
+    }
+
+    @Override
+    public AjaxResult release(String id) {
+        try {
+            if (id == null || id.trim().isEmpty()) {
+                return AjaxResult.error(400, "缺少 id");
+            }
+            Long key;
+            try {
+                key = Long.valueOf(id.trim());
+            } catch (NumberFormatException e) {
+                return AjaxResult.error(400, "id 不是数字：" + id);
+            }
+            CloudBinding target = null;
+            for (CloudBinding b : all()) {
+                if (key.equals(b.getId())) {
+                    target = b;
+                    break;
+                }
+            }
+            if (target == null) {
+                return AjaxResult.error(404, "绑定记录不存在：" + id);
+            }
+            // 解约走推：顺序是"先通知云机，再删记录"，理由见接口注释。
+            CloudControlClient.Result r = CloudControlClient.control(
+                    target.getAddress(), "binding/unbind", "{}", target.getToken(),
+                    trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            if (!r.ok) {
+                LOG.warning("解约通知未送达 " + target.getAddress() + "：" + r.error);
+                return AjaxResult.error(
+                        "解约通知未送达云机（台账已保留，可重试）：" + r.error);
+            }
+            store().delete(CloudBinding.class, target.getId());
+            LOG.info("已解约并删除台账：" + target.getAddress());
+            return AjaxResult.success("已解约，云机侧已恢复未绑定", null);
+        } catch (Throwable t) {
+            return AjaxResult.error("解约失败：" + t.getMessage());
+        }
+    }
+
+    @Override
     public AjaxResult list() {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (CloudBinding b : all()) {
@@ -292,6 +378,96 @@ public class CloudBindingServiceImpl implements CloudBindingService {
     }
 
     // ===== 内部 =====
+
+    /** 与健康探针、重启共用同一套 TLS 策略：独立 truststore 优先，trust-all 只给自签内网机。 */
+    private boolean trustAllCerts() {
+        try {
+            return plugin.getConfig().getBoolean("cloud.probe.trust-all", false);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private String trustStorePath() {
+        try {
+            String raw = plugin.getConfig().getString("cloud.probe.trust-store", "");
+            if (raw == null || raw.trim().isEmpty()) {
+                return "";
+            }
+            java.io.File f = new java.io.File(raw.trim());
+            if (!f.isAbsolute()) {
+                java.io.File serverRoot = plugin.getDataFolder().getParentFile().getParentFile();
+                f = new java.io.File(serverRoot, raw.trim());
+            }
+            return f.getAbsolutePath();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private String trustStorePassword() {
+        try {
+            String v = plugin.getConfig().getString("cloud.probe.trust-store-password", "");
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private String trustStoreType() {
+        try {
+            String v = plugin.getConfig().getString("cloud.probe.trust-store-type", "JKS");
+            return v == null || v.trim().isEmpty() ? "JKS" : v.trim();
+        } catch (Throwable t) {
+            return "JKS";
+        }
+    }
+
+    /** 报给云机的服务器名：只用于日志与台账的 {@code serverName}，不参与路由。 */
+    private String serverName() {
+        try {
+            String name = plugin.getServer().getName();
+            if (name != null && !name.trim().isEmpty()) {
+                return name.trim();
+            }
+        } catch (Throwable ignored) {
+            // 服务端还没起来时 getName 可能抛，名字不是关键路径。
+        }
+        return "WebGame";
+    }
+
+    /**
+     * 最小 JSON 字符串转义。
+     *
+     * <p>这个项目没有 JSON 序列化依赖（台账也是 {@code key=value} 行），所以这里
+     * 只做"必须做"的那几个字符。地址与服务器名都是运维填的短字符串，不会出现
+     * 需要 unicode 转义的场景；真出现了，云机侧会当作非法地址拒掉，不会静默绑定错误目标。</p>
+     */
+    private static String jsonEscape(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(raw.length() + 8);
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            switch (c) {
+                case '\\': sb.append("\\\\"); break;
+                case '"': sb.append("\\\""); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        // "\\" + "u%04x"：源码里直接写反斜杠+u 会被 javac 当成
+                        // unicode 转义（它在词法分析前就展开），编译期直接报错。
+                        sb.append(String.format("\\" + "u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        return sb.toString();
+    }
 
     private WebGameDataStore store() {
         return plugin.getDataStore();

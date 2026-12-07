@@ -136,6 +136,21 @@ export function updateCloudClient(id, payload) {
   return request({ url: '/erp/cloud-clients/update', method: 'post', params: { id }, data: payload })
 }
 
+// ===== 云机绑定台账（与上面的设备记录是两个键：地址 vs 设备 ID） =====
+// 地址就是绑定关系本身，所以绑定不新开页面：新增设备时填地址即触发绑定。
+
+export function listCloudBindings() {
+  return request({ url: '/erp/cloud-bindings/list', method: 'get' })
+}
+
+export function requestCloudBinding(address) {
+  return request({ url: '/erp/cloud-bindings/request', method: 'post', params: { address } })
+}
+
+export function releaseCloudBinding(id) {
+  return request({ url: '/erp/cloud-bindings/release', method: 'post', params: { id } })
+}
+
 // 下发客户端包更新：后台下载/解包，立刻返回 updating
 export function pushCloudClientUpdate(id, packageId) {
   return request({ url: '/erp/cloud-clients/push-update', method: 'post', params: { id, packageId } })

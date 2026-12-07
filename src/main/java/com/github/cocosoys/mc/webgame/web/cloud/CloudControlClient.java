@@ -15,7 +15,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -74,7 +73,9 @@ public final class CloudControlClient {
         return restart(c, trustAll, "", "", "");
     }
 
-    /** 重启云机上的游戏进程；支持 WebGame 的独立 cloud-stream 信任库。 */
+    /**
+     * 重启云机上的游戏进程；支持 WebGame 的独立 cloud-stream 信任库。
+     */
     public static Result restart(CloudClient c, boolean trustAll,
                                  String trustStorePath, String trustStorePassword, String trustStoreType) {
         if (c == null) {
@@ -89,11 +90,35 @@ public final class CloudControlClient {
         if (key.isEmpty()) {
             return new Result(false, 0, "云机未登记共享密钥");
         }
+        String base = (c.isTls() ? "https://" : "http://") + bracket(ip) + ":" + port;
+        return control(base, "game/restart", "{}", key,
+                trustAll, trustStorePath, trustStorePassword, trustStoreType);
+    }
+
+    /**
+     * 发一条任意控制指令：{@code POST <base>/api/v1/control/<action>}。
+     *
+     * <p>绑定要用的就是这一条：{@code binding/request} 与 {@code binding/unbind}。
+     * 前者发生在云机**还没有口令**的时候，所以 {@code key} 允许为空 —— 那是整条
+     * 绑定链路的入口，不是遗漏的鉴权；服务端侧同样把这段门开在未绑定窗口里。
+     * 后者是"解约走推"，云机此时有口令，必须带上。</p>
+     *
+     * @param base  {@code http(s)://host:port}，不带路径
+     * @param key   {@code X-Cloud-Key} 等价物；空串 = 不带鉴权头
+     */
+    public static Result control(String base, String action, String json, String key,
+                                 boolean trustAll,
+                                 String trustStorePath, String trustStorePassword, String trustStoreType) {
+        if (base == null || base.trim().isEmpty()) {
+            return new Result(false, 0, "地址为空");
+        }
+        String root = base.trim();
+        while (root.endsWith("/")) {
+            root = root.substring(0, root.length() - 1);
+        }
         HttpURLConnection conn = null;
         try {
-            String base = (c.isTls() ? "https://" : "http://") + bracket(ip) + ":" + port;
-            String url = base + "/api/v1/control/game/restart?token="
-                    + URLEncoder.encode(key, "UTF-8");
+            String url = root + "/api/v1/control/" + action;
             conn = (HttpURLConnection) new URL(url).openConnection();
             if (conn instanceof HttpsURLConnection && trustAll) {
                 HttpsURLConnection https = (HttpsURLConnection) conn;
@@ -115,8 +140,12 @@ public final class CloudControlClient {
             conn.setInstanceFollowRedirects(false);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Authorization", "Bearer " + key);
-            byte[] bytes = "{}".getBytes(StandardCharsets.UTF_8);
+            if (key != null && !key.trim().isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + key.trim());
+                conn.setRequestProperty("X-Cloud-Key", key.trim());
+            }
+            byte[] bytes = (json == null || json.isEmpty() ? "{}" : json)
+                    .getBytes(StandardCharsets.UTF_8);
             conn.setRequestProperty("Content-Length", String.valueOf(bytes.length));
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(bytes);
