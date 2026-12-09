@@ -69,6 +69,14 @@ public class CloudClientVo {
     private boolean endUnconfirmed;
     /** 最近一次探测的原因（不可达异常 / HTTP 状态 / health.ok=false）。 */
     private String healthReason = "";
+    /**
+     * 云机上 {@code games\clients} 的绝对路径（health.paths.clients，#126）。
+     *
+     * <p>大包（实测 726MB）经 HTTP-over-MC 网关下发会被网关整包读进堆而 OOM 502，
+     * 这时唯一可靠的办法是管理员自己把包拷进云机。要给"精确位置"就必须由云机报，
+     * 所以这里原样转出，空串=云机没报（旧版本）或没探到。</p>
+     */
+    private String clientRoot = "";
     /** WebGame 期望的客户端包版本（config.yml 的 cloud.client-update.version）。 */
     private String expectedVersion = "";
     /** 实际版本与期望版本是否一致（期望为空时视为一致）。 */
@@ -130,6 +138,14 @@ public class CloudClientVo {
 
     public void setHealthReason(String healthReason) {
         this.healthReason = healthReason == null ? "" : healthReason;
+    }
+
+    public String getClientRoot() {
+        return clientRoot;
+    }
+
+    public void setClientRoot(String clientRoot) {
+        this.clientRoot = clientRoot == null ? "" : clientRoot;
     }
 
     public String getExpectedVersion() {

@@ -116,6 +116,15 @@ public class CloudClient {
     private long uptimeSeconds;
     /** 客户端启动上报时刻（yyyy-MM-dd HH:mm:ss）。 */
     private String lastReport = "";
+    /**
+     * 已处理过的 outbox 版本号（P2 方向反转用）。
+     *
+     * <p>云机把报到写进本地 outbox 并自增 {@code rev}，服务端在心跳探针里
+     * {@code GET /api/v1/report/outbox} 取走；只有 {@code rev} 大于本字段才重新走
+     * 一遍登记/更新，避免每一轮都把同一个报到重复处理（也就不会每 90s 触发一次
+     * “设备状态已更新”的告警日志）。0 = 还没取过。</p>
+     */
+    private long reportRev;
     /** 最近一次探测成功时刻（TTL 判据）。 */
     private String lastOk = "";
     /** 最近一次探测尝试时刻。 */
@@ -347,6 +356,14 @@ public class CloudClient {
 
     public void setLastReport(String lastReport) {
         this.lastReport = lastReport == null ? "" : lastReport;
+    }
+
+    public long getReportRev() {
+        return reportRev;
+    }
+
+    public void setReportRev(long reportRev) {
+        this.reportRev = Math.max(0L, reportRev);
     }
 
     public String getLastOk() {

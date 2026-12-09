@@ -71,6 +71,14 @@ public class CloudClientServiceImpl implements CloudClientService {
     private static final int DEFAULT_PROBE_TIMEOUT_MS = 3000;
     /** 探测并发上限：避免 20 台设备同时探测把 Bukkit 的异步池占满。 */
     private static final int PROBE_CONCURRENCY = 2;
+    /**
+     * 云机 {@code games\clients} 绝对路径的运行态缓存（#126）。
+     *
+     * <p>值来自 health 的 {@code paths.clients}，只活在内存里：它是"这台机器现在的
+     * 目录布局"，装到别的盘、换 game_root 都会变，落盘反而会让管理员照着一个过期的
+     * 路径去拷文件。服务重启后由第一轮心跳重新填上。</p>
+     */
+    private final Map<String, String> clientRootCache = new java.util.concurrent.ConcurrentHashMap<>();
     /** 写盘最小间隔（秒）：状态没变化时不重复落盘。 */
     private static final int PERSIST_MIN_INTERVAL_SECONDS = 60;
 
@@ -680,6 +688,10 @@ public class CloudClientServiceImpl implements CloudClientService {
         }
         CloudClientProbe.Result r = probeClient(c, c.getCloudKey());
         applyResult(c, r);
+        // P2：探针通且密钥对时，顺手把云机本地 outbox 的报到取走
+        if (r.reachable && r.authorized) {
+            pullOutbox(c);
+        }
         persistNow();
         return AjaxResult.success(summary(c, r), findVo(id));
     }
@@ -706,7 +718,13 @@ public class CloudClientServiceImpl implements CloudClientService {
         ExecutorService pool = ensurePool();
         List<java.util.concurrent.Future<CloudClientProbe.Result>> futures = new ArrayList<>();
         for (CloudClient c : targets) {
-            futures.add(pool.submit(() -> probeClient(c, c.getCloudKey())));
+            futures.add(pool.submit(() -> {
+                CloudClientProbe.Result rr = probeClient(c, c.getCloudKey());
+                if (rr.reachable && rr.authorized) {
+                    pullOutbox(c);
+                }
+                return rr;
+            }));
         }
         int ok = 0;
         int unauthorized = 0;
@@ -838,7 +856,14 @@ public class CloudClientServiceImpl implements CloudClientService {
             ExecutorService pool = ensurePool();
             List<java.util.concurrent.Future<CloudClientProbe.Result>> futures = new ArrayList<>();
             for (CloudClient c : targets) {
-                futures.add(pool.submit(() -> probeClient(c, c.getCloudKey())));
+                futures.add(pool.submit(() -> {
+                    CloudClientProbe.Result rr = probeClient(c, c.getCloudKey());
+                    // P2：探针通且密钥对时，顺手取走云机本地 outbox 的报到
+                    if (rr.reachable && rr.authorized) {
+                        pullOutbox(c);
+                    }
+                    return rr;
+                }));
             }
             long budget = probeTimeoutMs() * 2L + 2000L;
             for (int i = 0; i < futures.size(); i++) {
@@ -927,6 +952,83 @@ public class CloudClientServiceImpl implements CloudClientService {
             sb.append(p);
         }
         return sb.toString();
+    }
+
+    /**
+     * P2：主动拉取云机本地 outbox 里的「启动报到」。
+     *
+     * <p>方向反转的落点。以前是云机 POST 到服务器（1.20.1 强制 HTTPS → 426 →
+     * {@code report_base} 学不到 → 下发失败）。现在云机只把报到写进本地
+     * {@code state/report-outbox.json}，由这里在既有心跳/刷新里取走，用的仍是
+     * 服务端这一侧的 TLS（独立 truststore / 按设备 cert pin / 可选 trust-all），
+     * 所以公网部署时证书问题全部留在服务器，云机出站零 TLS 依赖。</p>
+     *
+     * <p><b>只补运行态，不新建记录</b>：能拉到说明台账里已有该设备的地址（管理员
+     * 添加时填的），所以这里不复制 {@code report()} 的 TOFU 登记逻辑 —— 否则地址
+     * 一不一致就会凭空多出一条设备记录。TOFU 仍由旧推送路径负责（双路并存）。</p>
+     *
+     * @return true 表示取到了新 rev 并已应用
+     */
+    private boolean pullOutbox(CloudClient c) {
+        if (c == null || c.address().isEmpty() || !c.isEnabled()) {
+            return false;
+        }
+        try {
+            int timeout = Math.min(probeTimeoutMs(), 1500);
+            CloudClientProbe.Outbox ob = CloudClientProbe.fetchOutbox(
+                    c.getIp(), c.getPort(), c.getCloudKey(), timeout, c.isTls(),
+                    trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType(),
+                    c.getTlsCertPem(), c.getTlsCertSha256());
+            if (!ob.ok || ob.json.isEmpty() || ob.rev <= c.getReportRev()) {
+                return false;
+            }
+            com.github.cocosoys.mc.webgame.cloud.dto.DeviceReport r =
+                    com.github.cocosoys.mc.webgame.cloud.dto.DeviceReport.fromJson(ob.json);
+            if (!r.hasValidAddress()) {
+                LOG.fine("设备 " + c.getId() + " 的 outbox 报到缺少有效地址，忽略 rev=" + ob.rev);
+                return false;
+            }
+            if (!r.ip.isEmpty() && !r.ip.equals(c.getIp())) {
+                // 云机自报的地址与台账不一致：不覆盖地址（可能是多网卡/VPN），只记线索。
+                LOG.info("设备 " + c.getId() + " 的 outbox 地址与台账不一致（" + r.ip + ":" + r.port
+                        + " vs " + c.getIp() + ":" + c.getPort() + "），保留台账地址");
+            }
+            if (!r.version.isEmpty()) {
+                c.setVersion(r.version);
+            }
+            if (r.tls != null) {
+                c.setTls(r.tls);
+            }
+            if (Boolean.TRUE.equals(r.tls) && !r.certPem.isEmpty()) {
+                applyTlsCert(c, r.certPem, r.certSha256);
+            } else if (Boolean.FALSE.equals(r.tls)) {
+                clearTlsCert(c);
+            }
+            if (!r.name.isEmpty() && c.getName().trim().isEmpty()) {
+                c.setName(r.name);
+            }
+            String rb = r.reportBase;
+            if (rb.startsWith("http://") || rb.startsWith("https://")) {
+                while (rb.endsWith("/")) {
+                    rb = rb.substring(0, rb.length() - 1);
+                }
+                boolean changed = !rb.equals(packageBase);
+                packageBase = rb;
+                if (changed && plugin.getCloudClientPages() != null) {
+                    plugin.getCloudClientPages().refreshClientManifest();
+                }
+            }
+            c.setLastReport(now());
+            c.setReportRev(ob.rev);
+            dirty = true;
+            persistNow();
+            LOG.info("已从设备 " + c.getId() + "（" + c.getName() + "）取走启动报到 rev=" + ob.rev
+                    + "：version=" + c.getVersion() + "，tls=" + c.isTls());
+            return true;
+        } catch (Throwable t) {
+            LOG.log(Level.FINE, "拉取设备 " + c.getId() + " 的 outbox 失败: " + t);
+            return false;
+        }
     }
 
     /** 单独的异步探测（上报后立即验证密钥用）。 */
@@ -1059,6 +1161,8 @@ public class CloudClientServiceImpl implements CloudClientService {
         c.setHealthReason("");
         c.setLastOk(now());
         c.setFailCount(0);
+        // #126: 顺手记住云机报的 clients 目录（大包要手动投放时，管理员要的就是这个路径）
+        clientRootCache.put(c.getId(), r.clientRoot);
         if (!r.version.isEmpty()) {
             c.setVersion(r.version);
         }
@@ -1407,6 +1511,7 @@ public class CloudClientServiceImpl implements CloudClientService {
             vo.setPool(c.getPool());
             vo.setAdminScope(c.getAdminScope());
             vo.setHealthReason(c.getHealthReason());
+            vo.setClientRoot(clientRootCache.getOrDefault(c.getId(), ""));
             String expected = "";
             String pkgName = "";
             com.github.cocosoys.mc.webgame.spring.service.ClientPackageService pkgs =

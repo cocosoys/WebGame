@@ -14,3 +14,10 @@ __pycache__/
 # 前端源码工程（产物由 Maven 打进插件 dist/）
 web/node_modules/
 web/dist/
+
+# ---- 端到端验证产物（截图/报告/临时页面）----
+# e2e/ 里存的是真机跑出来的截图与记录，体积大、含真机地址与临时 token，
+# 属于"重跑一次就有"的现场物，不入库。
+/e2e/
+/jar-list.txt
+/web/dist-bundle.zip

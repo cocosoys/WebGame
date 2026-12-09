@@ -374,6 +374,15 @@
             <div>SHA-256：{{ pushPackage.sha256 || '—' }}</div>
           </div>
           <el-alert
+            v-if="pushPackageTooLarge"
+            type="error"
+            :closable="false"
+            show-icon
+            style="margin-top: 8px"
+            :title="'这个包 ' + formatSize(pushPackage.size) + ' 超过网关联路的安全水位（200 MB）：实测 726 MB 会被网关整包读进内存后 502（OOM），自动下发基本必失败。'"
+            :description="pushLargeHint"
+          />
+          <el-alert
             v-if="pushTarget.packageId && pushTarget.packageId !== pushPackageId"
             type="warning"
             :closable="false"
@@ -478,8 +487,49 @@ export default {
     pushPackage() {
       return this.cloudPackages.find(p => p.id === this.pushPackageId) || null
     },
+    /**
+     * 这个包是不是"网关联路搬不动的大包"。
+     *
+     * 阈值取 200 MiB 是实测出来的水位，不是拍脑袋：209 MB 的 1.12.2 包经
+     * HTTP-over-MC 网关 14 秒下完且 sha 对得上；726 MB 的 1.20.1 包会把网关
+     * 整包读进堆，直接 OutOfMemoryError → 502。超过这个水位就不建议走自动下发，
+     * 让管理员自己拷进云机（路径见 pushPackageTargetPath）。
+     */
+    pushPackageTooLarge() {
+      const p = this.pushPackage
+      return !!p && Number(p.size || 0) > 200 * 1024 * 1024
+    },
+    /**
+     * 管理员要手动投放时的精确落地目录：`<云机 games\clients>\<包的 target_dir>`。
+     *
+     * 前半段（clientRoot）只信云机自己在 health.paths.clients 里报的值 —— 云机的
+     * game_root 可能是别的盘、或相对 exe，服务端拼不出来。云机没报就返回空串，
+     * 页面此时只说"自行投放"，绝不编一个路径（错路径比没路径更坏）。
+     */
+    pushPackageTargetPath() {
+      const p = this.pushPackage
+      if (!p) return ''
+      const dir = (p.targetDir || '').trim()
+      const root = ((this.pushTarget && this.pushTarget.clientRoot) || '').trim()
+      if (!dir || !root) return ''
+      const sep = root.endsWith('\\') || root.endsWith('/') ? '' : '\\'
+      return root + sep + dir
+    },
     editPackage() {
       return this.cloudPackages.find(p => p.id === this.editForm.packageId) || null
+    },
+    /** 大包时给管理员的具体动作（含云机上报的精确落地目录）。 */
+    pushLargeHint() {
+      const p = this.pushPackage
+      if (!p) return ''
+      const to = this.pushPackageTargetPath()
+      const dir = (p.targetDir || '').trim()
+      const where = to
+        ? '云机上的 ' + to
+        : '云机的客户端目录（' + (dir ? 'games\\clients\\' + dir : 'games\\clients\\<解包目录>') +
+          '；点一次「刷新」让云机报出绝对路径，这里就会显示完整位置）'
+      return '建议自行投放：把解压后的客户端目录整体复制到 ' + where +
+        '，然后点「刷新」，云机会自检并显示已匹配。'
     }
   },  created() {
     const q = this.$route && this.$route.query ? this.$route.query.scope : ''

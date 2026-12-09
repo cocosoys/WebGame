@@ -58,6 +58,85 @@ public final class DeviceReport {
         return !ip.isEmpty() && port > 0 && port <= 65535;
     }
 
+    /**
+     * 从 outbox 里的 {@code report} 对象原文解析（P2 拉取路径用）。
+     *
+     * <p>不做通用 JSON 解析：字段集固定且由 cloud-stream 自己序列化（紧凑、无
+     * 多余空格），这里按字段名逐个取值并还原转义即可，省掉在 Spigot 运行时不保证
+     * 存在的 JSON 库。解析失败按"空上报"处理，由调用方判 {@link #hasValidAddress()}。</p>
+     */
+    public static DeviceReport fromJson(String json) {
+        if (json == null || json.trim().isEmpty()) {
+            return from(null);
+        }
+        return new DeviceReport(
+                token(json, "ip").trim(),
+                toInt(token(json, "port"), 0),
+                token(json, "name").trim(),
+                token(json, "version").trim(),
+                token(json, "mcVersion").trim(),
+                toBool(token(json, "tls")),
+                token(json, "cert_pem").trim(),
+                token(json, "cert_sha256").trim(),
+                token(json, "report_base").trim());
+    }
+
+    /** 取一个字段的原始 token 并还原转义；字符串返回去引号内容，数字/布尔返回文本，缺失返回空串。 */
+    private static String token(String json, String key) {
+        int i = json.indexOf("\"" + key + "\"");
+        if (i < 0) {
+            return "";
+        }
+        int p = i + key.length() + 2;
+        while (p < json.length()) {
+            char c = json.charAt(p);
+            if (c == ' ' || c == ':' || c == '\t' || c == '\n' || c == '\r') {
+                p++;
+                continue;
+            }
+            break;
+        }
+        if (p >= json.length()) {
+            return "";
+        }
+        if (json.charAt(p) != '"') {
+            int start = p;
+            while (p < json.length() && ",}".indexOf(json.charAt(p)) < 0) {
+                p++;
+            }
+            return json.substring(start, p).trim();
+        }
+        StringBuilder sb = new StringBuilder();
+        for (p = p + 1; p < json.length(); p++) {
+            char c = json.charAt(p);
+            if (c == '\\' && p + 1 < json.length()) {
+                char n = json.charAt(++p);
+                switch (n) {
+                    case 'n': sb.append('\n'); break;
+                    case 't': sb.append('\t'); break;
+                    case 'r': sb.append('\r'); break;
+                    case 'b': sb.append('\b'); break;
+                    case 'f': sb.append('\f'); break;
+                    case 'u':
+                        if (p + 4 < json.length()) {
+                            try {
+                                sb.append((char) Integer.parseInt(json.substring(p + 1, p + 5), 16));
+                                p += 4;
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                        break;
+                    default: sb.append(n); break;
+                }
+            } else if (c == '"') {
+                break;
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
     private static Object firstNonNull(Object a, Object b) {
         return a != null ? a : b;
     }

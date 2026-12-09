@@ -37,8 +37,18 @@
       </el-table-column>
       <el-table-column label="名称" align="center" prop="name" min-width="150" show-overflow-tooltip />
       <el-table-column label="版本" align="center" prop="version" min-width="130" show-overflow-tooltip />
-      <el-table-column label="大小" align="center" width="90">
-        <template slot-scope="scope">{{ formatSize(scope.row.size) }}</template>
+      <el-table-column label="大小" align="center" width="130">
+        <template slot-scope="scope">
+          {{ formatSize(scope.row.size) }}
+          <!-- #126: 超过网关安全水位（200 MB）的云游戏包，自动下发会 502，提示手动投放 -->
+          <el-tooltip
+            v-if="scope.row.type === 'cloud' && Number(scope.row.size || 0) > 200 * 1024 * 1024"
+            content="大包：经网关自动下发易 502（网关整包读进内存 OOM）。建议把解压目录直接拷到云机的 games\clients\<解包目录>（精确路径见「云游戏设备 → 下发更新」弹窗）。"
+            placement="top"
+          >
+            <el-tag type="danger" size="mini" style="margin-left: 4px">大包</el-tag>
+          </el-tooltip>
+        </template>
       </el-table-column>
       <el-table-column label="校验" align="center" width="95">
         <template slot-scope="scope">
