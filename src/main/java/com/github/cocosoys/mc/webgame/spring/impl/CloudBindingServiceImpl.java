@@ -215,6 +215,12 @@ public class CloudBindingServiceImpl implements CloudBindingService {
         if (r.ok) {
             return r;
         }
+        // 已经拿到 HTTP 响应（例如 409 AlreadyBound）说明网络是通的，换 scheme 只会把
+        // 真实原因盖成 "Unexpected end of file"，让运维看不到"这台云机已经被别的服绑了"。
+        String err = r.error == null ? "" : r.error;
+        if (err.contains("HTTP 4") || err.contains("HTTP 5")) {
+            return r;
+        }
         String alt = null;
         if (first.startsWith("http://")) {
             alt = "https://" + first.substring("http://".length());
