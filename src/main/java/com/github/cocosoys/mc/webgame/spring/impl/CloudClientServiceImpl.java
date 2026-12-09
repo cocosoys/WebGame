@@ -1459,10 +1459,42 @@ public class CloudClientServiceImpl implements CloudClientService {
         return toVos("all");
     }
 
+    /**
+     * 台账 → "主机:端口" 索引。
+     *
+     * <p>读失败按空台账处理：台账文件在插件刚升级上来时可能还不存在，
+     * 这时列表要能正常出，只是每台设备都显示"未绑定"。
+     */
+    private java.util.Map<String, java.util.Map<String, Object>> bindingsByEndpoint() {
+        java.util.Map<String, java.util.Map<String, Object>> out = new java.util.HashMap<>();
+        try {
+            com.github.cocosoys.mc.webgame.spring.impl.CloudBindingServiceImpl svc =
+                    new com.github.cocosoys.mc.webgame.spring.impl.CloudBindingServiceImpl(plugin);
+            for (com.github.cocosoys.mc.webgame.spring.entity.CloudBinding b : svc.all()) {
+                String ep = com.github.cocosoys.mc.webgame.spring.impl.CloudBindingServiceImpl
+                        .endpointOf(b.getAddress());
+                if (ep.isEmpty()) {
+                    continue;
+                }
+                java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+                row.put("id", b.getId());
+                row.put("address", b.getAddress());
+                row.put("machine", b.getMachine());
+                row.put("state", com.github.cocosoys.mc.webgame.spring.entity.CloudBinding.STATE_BOUND);
+                out.put(ep, row);
+            }
+        } catch (Throwable t) {
+            LOG.log(Level.FINE, "读取绑定台账失败（按空处理）", t);
+        }
+        return out;
+    }
+
     private List<CloudClientVo> toVos(String scope) {
         List<CloudClientVo> rows = new ArrayList<>();
         String prefix = WebGameConfig.WEB_PLUGIN_PREFIX + PAGE_PATH;
         CloudClientPages pages = plugin.getCloudClientPages();
+        // 绑定台账只读一次：N 台设备 × M 条台账用一个 Map 查，避免每行都读一遍文件。
+        java.util.Map<String, java.util.Map<String, Object>> bindingsByEndpoint = bindingsByEndpoint();
         for (CloudClient c : versions()) {
             if (!inScope(c, scope)) {
                 continue;
@@ -1498,6 +1530,9 @@ public class CloudClientServiceImpl implements CloudClientService {
             vo.setTlsCertSubject(c.getTlsCertSubject());
             vo.setTlsCertExpiresAt(c.getTlsCertExpiresAt());
             vo.setAddress(c.address());
+            vo.setBinding(bindingsByEndpoint.get(
+                    com.github.cocosoys.mc.webgame.spring.impl.CloudBindingServiceImpl
+                            .endpointOf(c.address())));
             vo.setStatus(c.getStatus());
             vo.setVersion(c.getVersion());
             vo.setUptimeSeconds(c.getUptimeSeconds());

@@ -199,6 +199,37 @@ public class CloudBindingServiceImpl implements CloudBindingService {
         }
     }
 
+    /**
+     * 控制通道的 scheme 兜底。
+     *
+     * <p>台账里的地址是云机自己报上来的（{@code binding.rs} 只接受 http://），但云机实际
+     * 监听的端口可能是 https（tls 设备）。"明文打到 TLS 端口"只会得到 TCP RST / Connection reset，
+     * 所以原 scheme 失败后立刻换另一个 scheme 再试一次，而不是让运维去猜。
+     */
+    private CloudControlClient.Result controlEitherScheme(
+            String address, String path, String body, String key) throws Exception {
+        String first = address == null ? "" : address.trim();
+        CloudControlClient.Result r = CloudControlClient.control(
+                first, path, body, key,
+                trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+        if (r.ok) {
+            return r;
+        }
+        String alt = null;
+        if (first.startsWith("http://")) {
+            alt = "https://" + first.substring("http://".length());
+        } else if (first.startsWith("https://")) {
+            alt = "http://" + first.substring("https://".length());
+        }
+        if (alt == null) {
+            return r;
+        }
+        LOG.info("控制通道按 " + first + " 失败（" + r.error + "），改用 " + alt + " 重试");
+        return CloudControlClient.control(
+                alt, path, body, key,
+                trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+    }
+
     // ===== ERP 管理面 =====
 
     @Override
@@ -229,9 +260,7 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             }
             String body = "{\"server\":\"" + jsonEscape(server) + "\",\"name\":\""
                     + jsonEscape(serverName()) + "\"}";
-            CloudControlClient.Result r = CloudControlClient.control(
-                    target, "binding/request", body, "",
-                    trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            CloudControlClient.Result r = controlEitherScheme(target, "binding/request", body, "");
             if (!r.ok) {
                 LOG.warning("绑定请求未送达 " + target + "：" + r.error);
                 return AjaxResult.error("云机未接受绑定：" + r.error);
@@ -270,9 +299,8 @@ public class CloudBindingServiceImpl implements CloudBindingService {
                 return AjaxResult.error(404, "绑定记录不存在：" + id);
             }
             // 解约走推：顺序是"先通知云机，再删记录"，理由见接口注释。
-            CloudControlClient.Result r = CloudControlClient.control(
-                    target.getAddress(), "binding/unbind", "{}", target.getToken(),
-                    trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            CloudControlClient.Result r = controlEitherScheme(
+                    target.getAddress(), "binding/unbind", "{}", target.getToken());
             if (!r.ok) {
                 LOG.warning("解约通知未送达 " + target.getAddress() + "：" + r.error);
                 return AjaxResult.error(
@@ -496,7 +524,11 @@ public class CloudBindingServiceImpl implements CloudBindingService {
         return plugin.getDataStore();
     }
 
-    private List<CloudBinding> all() {
+    /**
+     * 台账全量（供 ERP 列表把绑定归属 join 到设备行）。
+     * 只读、无副作用，所以对外公开；写操作仍然只走接口里的 bind/unbind/release。
+     */
+    public List<CloudBinding> all() {
         // 台账文件可能还没被创建（插件刚升级上来）：读失败按"空台账"处理，
         // 否则第一次 bind 会 500，而运维根本看不出是文件缺失还是逻辑错。
         try {
@@ -506,6 +538,29 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             LOG.warning("读取绑定台账失败（按空处理）：" + t.getMessage());
             return new ArrayList<>();
         }
+    }
+
+    /**
+     * 绑定关系的比较键：主机:端口（含默认端口归一化），不比较 scheme。
+     *
+     * <p>设备记录里存的是裸 {@code host:port}（scheme 由 tls 标志决定），台账里存的是
+     * 云机回调的完整 URL（一律 http://）。两者只有在"主机:端口"这一层是同一个东西，
+     * 按 scheme 严比会让 tls 设备永远匹配不上。
+     */
+    public static String endpointOf(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String v = raw.trim();
+        if (v.isEmpty()) {
+            return "";
+        }
+        String withScheme = v.indexOf("://") > 0 ? v : "http://" + v;
+        String n = normalizeAddress(withScheme);
+        if (n.isEmpty()) {
+            return "";
+        }
+        return n.substring(n.indexOf("://") + 3);
     }
 
     private static CloudBinding byAddress(List<CloudBinding> rows, String address) {

@@ -591,13 +591,47 @@ export default {
       if (!hasPort) rest += scheme === 'https' ? ':443' : ':80'
       return `${scheme}://${rest}`
     },
+    /**
+     * 设备记录里的 `address` 是后端 `CloudClient.address()` 拼的 **裸 host:port**
+     * （scheme 由 `tls` 标志决定），而台账里的地址一定是带 scheme 的完整 URL。
+     * 两边直接比会永远不相等，所以这里先按设备自己的 tls 标志补齐 scheme 再归一化。
+     */
     addressOf(row) {
-      return this.normalizeAddress(row && row.address)
+      const raw = (row && row.address) || ''
+      if (!raw) return ''
+      if (raw.indexOf('://') > 0) return this.normalizeAddress(raw)
+      const scheme = row && row.tls === true ? 'https' : 'http'
+      return this.normalizeAddress(scheme + '://' + raw)
     },
+    /**
+     * 绑定的键是"主机:端口"，不是 scheme。
+     * 云机回调时一律用 http://（cloud-stream 的 binding.rs 只收 http，口令要沿这条通道回写），
+     * 而设备记录可能是 tls=true（对外是 https）。按 scheme 严比的话，tls 设备会永远显示"未绑定"，
+     * 但云机侧其实早就 Bound 了 —— 这就是之前"台账里有记录、页面却显示未绑定"的根因。
+     * 入参同时兼容裸 host:port（设备记录）与完整 URL（台账记录）。
+     */
+    endpointOf(raw) {
+      const v = (raw || '').trim()
+      if (!v) return ''
+      const sep = v.indexOf('://')
+      const authority = sep > 0 ? v.slice(sep + 3) : v
+      const hostPort = authority.split('/')[0].replace(/^\//, '')
+      if (!hostPort) return ''
+      // 统一补默认端口：台账里 http://host 与设备 host:80 是同一个端点。
+      return /:\d+$/.test(hostPort) ? hostPort.toLowerCase() : hostPort.toLowerCase() + ':80'
+    },
+    /**
+     * 绑定归属：后端已经在设备行里 join 好（`row.binding`），前端不再自己拼地址比。
+     * 拿不到时退回本地台账匹配，保证服务端尚未升级时页面不自相矛盾。
+     */
     bindingOf(row) {
-      const addr = this.addressOf(row)
-      if (!addr) return null
-      return this.bindings.find(b => this.normalizeAddress(b.address) === addr) || null
+      const bound = row && row.binding
+      if (bound && bound.id !== undefined && bound.id !== null) {
+        return bound
+      }
+      const ep = this.endpointOf(row && row.address)
+      if (!ep) return null
+      return this.bindings.find(b => this.endpointOf(b.address) === ep) || null
     },
     /** 新增/编辑弹窗里的地址：与设备记录同一条拼法。 */
     formAddress(form) {
@@ -827,7 +861,8 @@ export default {
     },
     bindAfterSave(address) {
       if (!address) return
-      if (this.bindings.some(b => this.normalizeAddress(b.address) === address)) {
+      const ep = this.endpointOf(address)
+      if (ep && this.bindings.some(b => this.endpointOf(b.address) === ep)) {
         return
       }
       requestCloudBinding(address).then(res => {

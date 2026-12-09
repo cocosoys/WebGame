@@ -499,4 +499,21 @@ public class CloudClientVo {
     public void setCloudKeyMasked(String cloudKeyMasked) {
         this.cloudKeyMasked = cloudKeyMasked;
     }
+
+    /**
+     * 云机绑定台账里与这台设备同一条记录（按"主机:端口"匹配），未绑定为 null。
+     *
+     * <p>绑定归属由后端算好再下发，而不是让前端拿两份地址（设备记录是裸
+     * {@code host:port}、台账是完整 URL）自己比 —— 两边一有偏差页面就会
+     * 出现"台账里有、列表却显示未绑定"的假阴性。
+     */
+    private java.util.Map<String, Object> binding;
+
+    public java.util.Map<String, Object> getBinding() {
+        return binding;
+    }
+
+    public void setBinding(java.util.Map<String, Object> binding) {
+        this.binding = binding;
+    }
 }
