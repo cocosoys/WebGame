@@ -60,6 +60,18 @@ public interface ClientPackageService {
     /** 放弃上传。 */
     AjaxResult uploadAbort(String uploadId);
 
-    /** 登记 Eagler 外链客户端；body: name/version/externalUrl/notes/enabled。 */
+    /** 登记外链/直链制品；body: type/name/version/externalUrl/feedUrl/targetDir/notes/enabled。 */
     AjaxResult registerExternal(Map<String, Object> body);
+
+    /** 重新探测直链（HEAD/Range）：刷新大小、Last-Modified、可用时更新校验头与派生版本。 */
+    AjaxResult probe(String id);
+
+    /** 拉取发布源 latest.json；发现新版本则更新制品记录并标记有新版本。 */
+    AjaxResult refreshFeed(String id);
+
+    /** 云机首次下载成功后回填 sha256（source=auto），供之后的下发与比对使用。 */
+    AjaxResult backfillSha(String id, String sha256, long size);
+
+    /** 启动发布源轮询：带 feedUrl 的直链制品按 cloud.update.feed-check-minutes 定期检查。 */
+    void startFeedWatcher();
 }

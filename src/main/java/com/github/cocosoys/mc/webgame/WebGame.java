@@ -166,6 +166,10 @@ public final class WebGame extends JavaPlugin implements Listener {
             cloudClientService.startHeartbeat();
             // 会话看门狗：玩家在 MC 里退出后，会话必须被判定结束，否则桌面会解锁在玩家眼前
             cloudPlayService.startWatchdog();
+            // 直链发布源：带 latest.json 的制品定期检查新版本（不自动打断会话）
+            if (clientPackageService != null) {
+                clientPackageService.startFeedWatcher();
+            }
             // 启动对齐：云主机上可能还跑着上一轮的会话，等页面托管就绪后对一次账
             scheduleReconcile(1);
             // 客户端品牌只做审计：1.12.2 的 Player API 没有 getClientBrandName()，

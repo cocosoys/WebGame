@@ -84,10 +84,33 @@ public class WebGameClientPackageController {
         return packageService.uploadAbort(uploadId);
     }
 
-    @ApiName("登记 Eagler 外链客户端")
+    @ApiName("登记外链/直链客户端制品")
     @ApiPermission("webgame.erp.cloudpackages.edit")
     @PostMapping("/external")
     public AjaxResult registerExternal(@RequestBody Map<String, Object> body) {
         return packageService.registerExternal(body);
+    }
+
+    @ApiName("探测直链元数据")
+    @ApiPermission("webgame.erp.cloudpackages.edit")
+    @PostMapping("/probe")
+    public AjaxResult probe(@RequestParam(name = "id", required = true) String id) {
+        return packageService.probe(id);
+    }
+
+    @ApiName("检查发布源新版本")
+    @ApiPermission("webgame.erp.cloudpackages.edit")
+    @PostMapping("/feed/refresh")
+    public AjaxResult refreshFeed(@RequestParam(name = "id", required = true) String id) {
+        return packageService.refreshFeed(id);
+    }
+
+    @ApiName("回填直链制品 sha256")
+    @ApiPermission("webgame.erp.cloudpackages.edit")
+    @PostMapping("/sha/backfill")
+    public AjaxResult backfillSha(@RequestParam(name = "id", required = true) String id,
+                                  @RequestParam(name = "sha256", required = true) String sha256,
+                                  @RequestParam(name = "size", required = false, defaultValue = "0") long size) {
+        return packageService.backfillSha(id, sha256, size);
     }
 }

@@ -1433,6 +1433,19 @@ public class CloudClientServiceImpl implements CloudClientService {
                     vo.setUpdateState("error");
                     vo.setUpdateError(updErr);
                 }
+                com.github.cocosoys.mc.webgame.web.cloud.CloudPlayService.UpdateProgress progress =
+                        play.progressOf(c.getId());
+                if (progress != null) {
+                    vo.setUpdatePhase(progress.state);
+                    vo.setUpdatePercent(progress.percent);
+                    vo.setUpdateBytes(progress.bytes);
+                    vo.setUpdateTotal(progress.total);
+                    vo.setUpdateSpeedBps(progress.speedBps);
+                    vo.setUpdateEtaSec(progress.etaSec);
+                    vo.setUpdateUrlHost(progress.urlHost);
+                    vo.setUpdateStartedAt(progress.startedAt);
+                    vo.setUpdateFinishedAt(progress.finishedAt);
+                }
             }
             rows.add(vo);
         }

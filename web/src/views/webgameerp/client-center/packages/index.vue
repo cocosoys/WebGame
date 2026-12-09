@@ -30,12 +30,24 @@
           <el-tag :type="scope.row.type === 'eagler' ? 'warning' : 'success'" size="mini">
             {{ scope.row.type === 'eagler' ? 'Eagler' : '云游戏' }}
           </el-tag>
-          <el-tag v-if="scope.row.source === 'external'" type="info" size="mini" style="margin-left: 4px">外链</el-tag>
+          <el-tag v-if="scope.row.link" type="primary" size="mini" style="margin-left: 4px">直链</el-tag>
+          <el-tag v-else-if="scope.row.source === 'external'" type="info" size="mini" style="margin-left: 4px">外链</el-tag>
           <el-tag v-else-if="scope.row.source === 'builtin'" type="info" size="mini" style="margin-left: 4px">内置</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="名称" align="center" prop="name" min-width="150" show-overflow-tooltip />
       <el-table-column label="版本" align="center" prop="version" min-width="130" show-overflow-tooltip />
+      <el-table-column label="大小" align="center" width="90">
+        <template slot-scope="scope">{{ formatSize(scope.row.size) }}</template>
+      </el-table-column>
+      <el-table-column label="校验" align="center" width="95">
+        <template slot-scope="scope">
+          <el-tag v-if="scope.row.sha256Source === 'auto'" type="warning" size="mini">已回填</el-tag>
+          <el-tag v-else-if="scope.row.sha256" type="success" size="mini">已校验</el-tag>
+          <el-tag v-else-if="scope.row.link" type="danger" size="mini">未校验</el-tag>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="状态" align="center" width="75">
         <template slot-scope="scope">
           <el-tag :type="scope.row.enabled ? 'success' : 'info'" size="mini">
@@ -43,10 +55,22 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" width="240">
+      <el-table-column label="操作" align="center" width="300">
         <template slot-scope="scope">
           <el-button
-            v-if="scope.row.source === 'external' && scope.row.externalUrl"
+            v-if="scope.row.link"
+            type="text"
+            size="mini"
+            @click="probeRow(scope.row)"
+          >探测</el-button>
+          <el-button
+            v-if="scope.row.link && scope.row.feedUrl"
+            type="text"
+            size="mini"
+            @click="checkFeed(scope.row)"
+          >检查发布源</el-button>
+          <el-button
+            v-if="scope.row.source === 'external' && scope.row.externalUrl && !scope.row.link"
             type="text"
             size="mini"
             @click="openExternal(scope.row)"
@@ -92,7 +116,15 @@
           </el-radio-group>
         </el-form-item>
 
-        <el-form-item v-if="form.type === 'cloud' || form.eaglerSource === 'file'" label="客户端文件">
+        <el-form-item v-if="form.type === 'cloud'" label="云游戏来源">
+          <el-radio-group v-model="form.cloudSource" :disabled="uploading" @change="onCloudSourceChange">
+            <el-radio label="file">上传文件</el-radio>
+            <el-radio label="link">公网直链</el-radio>
+          </el-radio-group>
+          <div class="el-upload__tip">直链由云机自己下载，不受上传体积限制；首次下载成功后会自动回填 sha256。</div>
+        </el-form-item>
+
+        <el-form-item v-if="showFilePicker" label="客户端文件">
           <el-upload
             ref="upload"
             action="#"
@@ -108,18 +140,28 @@
           </el-upload>
         </el-form-item>
 
-        <el-form-item v-if="form.type === 'eagler' && form.eaglerSource === 'external'" label="外链地址">
-          <el-input v-model="form.externalUrl" placeholder="https://example.com/eagler/index.html" />
+        <el-form-item v-if="isExternal" label="直链地址">
+          <el-input
+            v-model="form.externalUrl"
+            :placeholder="form.type === 'cloud' ? 'https://cdn.example.com/minecraft-client.zip' : 'https://example.com/eagler/index.html'"
+          />
+          <div class="el-upload__tip">只填一个链接即可：名称、版本号、大小都会自动取；sha256 首次下载后自动回填。</div>
+        </el-form-item>
+
+        <el-form-item v-if="form.type === 'cloud' && form.cloudSource === 'link'" label="发布源（可选）">
+          <el-input v-model="form.feedUrl" placeholder="https://cdn.example.com/clients/latest.json" />
+          <div class="el-upload__tip">填了以后按 latest.json 自动发现新版本；留空则只按直链内容派生版本号。</div>
         </el-form-item>
 
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="例如 1.12.2 整合包 / 1.8.9 Eagler" />
         </el-form-item>
         <el-form-item label="版本">
-          <el-input v-model="form.version" placeholder="云游戏必填；Eagler 可留空" />
+          <el-input v-model="form.version" placeholder="留空 = 由上游内容自动派生（直链推荐留空）" />
         </el-form-item>
         <el-form-item v-if="form.type === 'cloud'" label="解包目录">
           <el-input v-model="form.targetDir" placeholder="例如 1.12.2-Forge_14.23.5.2864" />
+          <div class="el-upload__tip">首次下载后按 zip 实际布局校正；填错也能用。</div>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.notes" type="textarea" :rows="2" />
@@ -132,7 +174,7 @@
       <span slot="footer">
         <el-button size="small" :disabled="uploading" @click="uploadVisible = false">取消</el-button>
         <el-button type="primary" size="small" :loading="uploading" @click="startUpload">
-          {{ isExternal ? '登记外链' : '开始上传' }}
+          {{ isExternal ? (form.type === 'cloud' ? '登记直链' : '登记外链') : '开始上传' }}
         </el-button>
       </span>
     </el-dialog>
@@ -149,6 +191,12 @@
         <el-form-item label="版本"><el-input v-model="editForm.version" /></el-form-item>
         <el-form-item v-if="editForm.type === 'cloud'" label="解包目录">
           <el-input v-model="editForm.targetDir" />
+        </el-form-item>
+        <el-form-item v-if="editForm.source === 'external'" label="直链地址">
+          <el-input v-model="editForm.externalUrl" placeholder="换链接等于换制品，会重新探测并派生新版本号" />
+        </el-form-item>
+        <el-form-item v-if="editForm.type === 'cloud' && editForm.source === 'external'" label="发布源">
+          <el-input v-model="editForm.feedUrl" placeholder="https://cdn.example.com/clients/latest.json" />
         </el-form-item>
         <el-form-item v-if="editForm.type === 'eagler'" label="入口文件">
           <el-input v-model="editForm.entryPath" :disabled="editForm.source === 'builtin'" placeholder="上传时自动识别" />
@@ -174,7 +222,9 @@ import {
   uploadClientPackageChunk,
   finishClientPackageUpload,
   abortClientPackageUpload,
-  registerExternalClientPackage
+  registerExternalClientPackage,
+  probeClientPackage,
+  refreshClientPackageFeed
 } from '@/api/erp'
 
 const DEFAULT_TARGET = '1.12.2-Forge_14.23.5.2864'
@@ -213,7 +263,12 @@ export default {
         : '整份 .minecraft 的 .zip，根目录或唯一一层子目录含 mods/ 或 versions/。'
     },
     isExternal() {
-      return this.form.type === 'eagler' && this.form.eaglerSource === 'external'
+      if (this.form.type === 'cloud') return this.form.cloudSource === 'link'
+      return this.form.eaglerSource === 'external'
+    },
+    showFilePicker() {
+      if (this.form.type === 'cloud') return this.form.cloudSource === 'file'
+      return this.form.eaglerSource === 'file'
     }
   },
   created() {
@@ -224,10 +279,12 @@ export default {
       return {
         type: 'eagler',
         eaglerSource: 'file',
+        cloudSource: 'file',
         name: '',
         version: '',
         targetDir: DEFAULT_TARGET,
         externalUrl: '',
+        feedUrl: '',
         notes: ''
       }
     },
@@ -257,6 +314,17 @@ export default {
         this.form.eaglerSource = 'file'
         this.form.version = this.form.version || DEFAULT_TARGET
         this.form.targetDir = this.form.targetDir || DEFAULT_TARGET
+      }
+      this.$nextTick(() => { if (this.$refs.upload) this.$refs.upload.clearFiles() })
+    },
+    onCloudSourceChange() {
+      this.uploadFile = null
+      this.fileList = []
+      if (this.form.cloudSource === 'link') {
+        // 直链的版本号由上游 Last-Modified/大小派生，留空让服务端自己算
+        this.form.version = ''
+      } else {
+        this.form.version = this.form.version || DEFAULT_TARGET
       }
       this.$nextTick(() => { if (this.$refs.upload) this.$refs.upload.clearFiles() })
     },
@@ -340,27 +408,51 @@ export default {
     },
     submitExternal() {
       if (!this.form.externalUrl) {
-        this.$message.warning('请填写外链地址')
+        this.$message.warning(this.form.type === 'cloud' ? '请填写直链地址' : '请填写外链地址')
         return
       }
       if (!this.form.name) {
-        this.$message.warning('请填写名称')
+        // 名称可以留空：服务端会用 URL 末段兜底，这里只是提醒
+        this.$message.warning('请填写名称（或留空，由链接末段自动生成）')
         return
       }
       this.uploading = true
       registerExternalClientPackage({
+        type: this.form.type,
         name: this.form.name,
         version: this.form.version,
+        targetDir: this.form.type === 'cloud' ? this.form.targetDir : '',
         externalUrl: this.form.externalUrl,
+        feedUrl: this.form.type === 'cloud' ? this.form.feedUrl : '',
         notes: this.form.notes,
         enabled: true
-      }).then(() => {
-        this.$message.success('外链客户端已登记')
+      }).then(res => {
+        const msg = (res && res.msg) || ''
+        this.$message.success(msg || (this.form.type === 'cloud' ? '直链客户端已登记' : '外链客户端已登记'))
         this.uploadVisible = false
         this.getList()
       }).finally(() => {
         this.uploading = false
       })
+    },
+    probeRow(row) {
+      probeClientPackage(row.id).then(res => {
+        const d = (res && res.data) || {}
+        this.$message.success(`已探测：${this.formatSize(d.size)} / ${d.version || '无版本'}`)
+        this.getList()
+      })
+    },
+    checkFeed(row) {
+      refreshClientPackageFeed(row.id).then(res => {
+        this.$message.success((res && res.msg) || '已检查发布源')
+        this.getList()
+      })
+    },
+    formatSize(n) {
+      const v = Number(n) || 0
+      if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + ' MB'
+      if (v >= 1024) return (v / 1024).toFixed(1) + ' KB'
+      return v + ' B'
     },
     readBase64(blob) {
       return new Promise((resolve, reject) => {
@@ -397,6 +489,8 @@ export default {
         version: row.version,
         targetDir: row.targetDir,
         entryPath: row.entryPath,
+        externalUrl: row.externalUrl || '',
+        feedUrl: row.feedUrl || '',
         notes: row.notes || ''
       }
       this.editVisible = true
@@ -411,6 +505,10 @@ export default {
       if (this.editForm.type === 'cloud') payload.targetDir = this.editForm.targetDir
       if (this.editForm.type === 'eagler' && this.editForm.source !== 'builtin') {
         payload.entryPath = this.editForm.entryPath
+      }
+      if (this.editForm.source === 'external') {
+        payload.externalUrl = this.editForm.externalUrl
+        if (this.editForm.type === 'cloud') payload.feedUrl = this.editForm.feedUrl
       }
       updateClientPackage(this.editForm.id, payload).then(() => {
         this.$message.success('已保存')

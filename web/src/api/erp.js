@@ -199,6 +199,19 @@ export function registerExternalClientPackage(payload) {
   return request({ url: '/erp/client-packages/external', method: 'post', data: payload })
 }
 
+// 直链制品：重新探测上游元数据 / 拉发布源 / 主动刷新云机下载进度
+export function probeClientPackage(id) {
+  return request({ url: '/erp/client-packages/probe', method: 'post', params: { id } })
+}
+
+export function refreshClientPackageFeed(id) {
+  return request({ url: '/erp/client-packages/feed/refresh', method: 'post', params: { id } })
+}
+
+export function refreshCloudClientProgress(id) {
+  return request({ url: '/erp/cloud-clients/progress-refresh', method: 'post', params: { id } })
+}
+
 // ===== 云游戏客户端包制品库（旧端点兼容） =====
 
 export function listCloudPackages() {

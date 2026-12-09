@@ -13,7 +13,9 @@ import com.dlz.db.annotation.TableName;
  *   <li>云游戏：{@code packages/clients/<id>/<zip>}，{@code file} 为相对 packages 的路径；</li>
  *   <li>Eagler：{@code packages/eagler/<id>/}，{@code file} 为目录，{@code entryPath} 为入口；</li>
  *   <li>内置 Eagler：同样落在 {@code packages/eagler/<id>/}，首次启动从 jar 释放；</li>
- *   <li>外链 Eagler：不落盘，{@code externalUrl} 即客户端地址。</li>
+ *   <li>外链 Eagler：不落盘，{@code externalUrl} 即客户端地址；</li>
+ *   <li>直链云游戏包：同样不落盘，{@code externalUrl} 是公网可下载的 zip 直链，
+ *       由云机自己拉取，{@code feedUrl} 可选指向一个 {@code latest.json} 发布源。</li>
  * </ul>
  */
 @TableName("client-packages")
@@ -25,6 +27,11 @@ public class ClientPackage {
     public static final String SOURCE_BUILTIN = "builtin";
     public static final String SOURCE_UPLOADED = "uploaded";
     public static final String SOURCE_EXTERNAL = "external";
+
+    /** sha256 的来源：管理员手填 / 上游校验头 / 首次下载后由云机回填 / 空=未校验。 */
+    public static final String SHA_MANUAL = "manual";
+    public static final String SHA_HEADER = "header";
+    public static final String SHA_AUTO = "auto";
 
     /** SOYS 自增数字主键（YAML 根键 / MySQL id），不再使用 eagler-N / cloud-N 业务编号。 */
     @TableId(value = "id", type = IdType.AUTO)
@@ -42,10 +49,25 @@ public class ClientPackage {
     /** 云游戏解包目录。 */
     @TableField("target_dir")
     private String targetDir = "";
-    /** 外链 Eagler 地址。 */
+    /** 外链 Eagler 地址 / 直链云游戏包地址。 */
     @TableField("external_url")
     private String externalUrl = "";
     private String sha256 = "";
+    /** sha256 的来源，见 {@code SHA_*}；空表示未校验（直链首次下发的默认状态）。 */
+    @TableField("sha256_source")
+    private String sha256Source = "";
+    /** HEAD 探测到的 Content-Length（0 = 未知）。用于大小展示与"上游是否变了"的判定。 */
+    @TableField("content_length")
+    private long contentLength;
+    /** HEAD 探测到的 Last-Modified（原样字符串，空 = 上游没给）。 */
+    @TableField("last_modified")
+    private String lastModified = "";
+    /** 最近一次探测/回填时间，便于 ERP 判断元数据是否过期。 */
+    @TableField("url_probed_at")
+    private String urlProbedAt = "";
+    /** 可选的发布源：一个返回版本元数据的 latest.json，留空表示只在手动添加时探测。 */
+    @TableField("feed_url")
+    private String feedUrl = "";
     private long size;
     private int files;
     @TableField("uploaded_at")
@@ -157,6 +179,46 @@ public class ClientPackage {
         this.sha256 = sha256 == null ? "" : sha256;
     }
 
+    public String getSha256Source() {
+        return sha256Source == null ? "" : sha256Source;
+    }
+
+    public void setSha256Source(String sha256Source) {
+        this.sha256Source = sha256Source == null ? "" : sha256Source.trim();
+    }
+
+    public long getContentLength() {
+        return contentLength;
+    }
+
+    public void setContentLength(long contentLength) {
+        this.contentLength = contentLength < 0 ? 0 : contentLength;
+    }
+
+    public String getLastModified() {
+        return lastModified == null ? "" : lastModified;
+    }
+
+    public void setLastModified(String lastModified) {
+        this.lastModified = lastModified == null ? "" : lastModified.trim();
+    }
+
+    public String getUrlProbedAt() {
+        return urlProbedAt == null ? "" : urlProbedAt;
+    }
+
+    public void setUrlProbedAt(String urlProbedAt) {
+        this.urlProbedAt = urlProbedAt == null ? "" : urlProbedAt.trim();
+    }
+
+    public String getFeedUrl() {
+        return feedUrl == null ? "" : feedUrl;
+    }
+
+    public void setFeedUrl(String feedUrl) {
+        this.feedUrl = feedUrl == null ? "" : feedUrl.trim();
+    }
+
     public long getSize() {
         return size;
     }
@@ -203,6 +265,16 @@ public class ClientPackage {
 
     public boolean isExternal() {
         return SOURCE_EXTERNAL.equals(getSource());
+    }
+
+    /** 直链云游戏包：制品不在本机，由云机按 {@code externalUrl} 自行下载。 */
+    public boolean isLink() {
+        return isCloud() && isExternal() && !getExternalUrl().isEmpty();
+    }
+
+    /** 是否需要 sha256 才能安全下发（直链首次未回填时是 false）。 */
+    public boolean hasSha() {
+        return !getSha256().trim().isEmpty();
     }
 
     public String getNotes() {

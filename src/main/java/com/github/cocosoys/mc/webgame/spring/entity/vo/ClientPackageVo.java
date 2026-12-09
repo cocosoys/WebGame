@@ -24,6 +24,16 @@ public class ClientPackageVo {
     private String source;
     private String notes;
     private String url;
+    /** 直链云游戏包：制品在公网，由云机自行下载。 */
+    private boolean link;
+    /** 发布源 latest.json 地址；空表示只能手动探测。 */
+    private String feedUrl;
+    /** sha256 来源：manual / header / auto；空 = 未校验。 */
+    private String sha256Source;
+    /** HEAD 探测到的上游字节数；直链包的 size 以它为准。 */
+    private long contentLength;
+    private String lastModified;
+    private String urlProbedAt;
     /** Eagler 包被多少个客户端条目引用；云游戏包恒为 0。 */
     private int referenceCount;
 
@@ -44,13 +54,19 @@ public class ClientPackageVo {
         this.externalUrl = p.getExternalUrl();
         this.displayPath = p.getDisplayPath();
         this.sha256 = p.getSha256();
-        this.size = p.getSize();
+        this.size = p.isLink() && p.getContentLength() > 0 ? p.getContentLength() : p.getSize();
         this.files = p.getFiles();
         this.uploadedAt = p.getUploadedAt();
         this.enabled = p.isEnabled();
         this.source = p.getSource();
         this.notes = p.getNotes();
         this.url = p.getPublicPath();
+        this.link = p.isLink();
+        this.feedUrl = p.getFeedUrl();
+        this.sha256Source = p.getSha256Source();
+        this.contentLength = p.getContentLength();
+        this.lastModified = p.getLastModified();
+        this.urlProbedAt = p.getUrlProbedAt();
     }
 
     public String getId() {
@@ -195,5 +211,53 @@ public class ClientPackageVo {
 
     public void setReferenceCount(int referenceCount) {
         this.referenceCount = referenceCount;
+    }
+
+    public boolean isLink() {
+        return link;
+    }
+
+    public void setLink(boolean link) {
+        this.link = link;
+    }
+
+    public String getFeedUrl() {
+        return feedUrl;
+    }
+
+    public void setFeedUrl(String feedUrl) {
+        this.feedUrl = feedUrl;
+    }
+
+    public String getSha256Source() {
+        return sha256Source;
+    }
+
+    public void setSha256Source(String sha256Source) {
+        this.sha256Source = sha256Source;
+    }
+
+    public long getContentLength() {
+        return contentLength;
+    }
+
+    public void setContentLength(long contentLength) {
+        this.contentLength = contentLength;
+    }
+
+    public String getLastModified() {
+        return lastModified;
+    }
+
+    public void setLastModified(String lastModified) {
+        this.lastModified = lastModified;
+    }
+
+    public String getUrlProbedAt() {
+        return urlProbedAt;
+    }
+
+    public void setUrlProbedAt(String urlProbedAt) {
+        this.urlProbedAt = urlProbedAt;
     }
 }

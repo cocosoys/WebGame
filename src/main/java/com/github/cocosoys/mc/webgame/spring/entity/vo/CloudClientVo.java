@@ -79,6 +79,18 @@ public class CloudClientVo {
     private String updateState = "";
     /** 包更新失败的最近一次原因。 */
     private String updateError = "";
+    /** 粗粒度阶段：queued/accepted/downloading/verifying/extracting/swapping/done/failed/idle。 */
+    private String updatePhase = "";
+    /** 下载百分比 0-100；非下载阶段沿用上一次的值。 */
+    private int updatePercent;
+    private long updateBytes;
+    private long updateTotal;
+    private long updateSpeedBps;
+    private int updateEtaSec;
+    /** 直链下载源 host（不带 query，避免把签名参数暴露到页面）。 */
+    private String updateUrlHost = "";
+    private long updateStartedAt;
+    private long updateFinishedAt;
 
     public java.util.List<String> getAliases() {
         return aliases;
@@ -158,6 +170,78 @@ public class CloudClientVo {
 
     public void setUpdateError(String updateError) {
         this.updateError = updateError == null ? "" : updateError;
+    }
+
+    public String getUpdatePhase() {
+        return updatePhase;
+    }
+
+    public void setUpdatePhase(String updatePhase) {
+        this.updatePhase = updatePhase == null ? "" : updatePhase;
+    }
+
+    public int getUpdatePercent() {
+        return updatePercent;
+    }
+
+    public void setUpdatePercent(int updatePercent) {
+        this.updatePercent = Math.max(0, Math.min(100, updatePercent));
+    }
+
+    public long getUpdateBytes() {
+        return updateBytes;
+    }
+
+    public void setUpdateBytes(long updateBytes) {
+        this.updateBytes = updateBytes;
+    }
+
+    public long getUpdateTotal() {
+        return updateTotal;
+    }
+
+    public void setUpdateTotal(long updateTotal) {
+        this.updateTotal = updateTotal;
+    }
+
+    public long getUpdateSpeedBps() {
+        return updateSpeedBps;
+    }
+
+    public void setUpdateSpeedBps(long updateSpeedBps) {
+        this.updateSpeedBps = updateSpeedBps;
+    }
+
+    public int getUpdateEtaSec() {
+        return updateEtaSec;
+    }
+
+    public void setUpdateEtaSec(int updateEtaSec) {
+        this.updateEtaSec = updateEtaSec;
+    }
+
+    public String getUpdateUrlHost() {
+        return updateUrlHost;
+    }
+
+    public void setUpdateUrlHost(String updateUrlHost) {
+        this.updateUrlHost = updateUrlHost == null ? "" : updateUrlHost;
+    }
+
+    public long getUpdateStartedAt() {
+        return updateStartedAt;
+    }
+
+    public void setUpdateStartedAt(long updateStartedAt) {
+        this.updateStartedAt = updateStartedAt;
+    }
+
+    public long getUpdateFinishedAt() {
+        return updateFinishedAt;
+    }
+
+    public void setUpdateFinishedAt(long updateFinishedAt) {
+        this.updateFinishedAt = updateFinishedAt;
     }
 
     public String getId() {

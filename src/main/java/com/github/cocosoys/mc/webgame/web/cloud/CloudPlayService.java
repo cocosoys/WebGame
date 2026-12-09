@@ -97,8 +97,39 @@ public final class CloudPlayService {
     /** 主线程巡检：玩家名在本服上线 = "连服务器"阶段真的过了。 */
     private volatile BukkitTask stageTask;
 
-    /** 一次包更新最多等多久（毫秒）；超时就允许下一次点击重新发起。 */
+    /** 一次包更新最多等多久（毫秒）；按"最后一次有进展"计时，不是从开始算。 */
     private static final long UPDATE_MAX_MS = 15 * 60 * 1000L;
+
+    /** 云机每 5 秒推送一次进度；超过这个时长没新数据就由服务端主动拉一次。 */
+    private static final long PROGRESS_STALE_MS = 15_000L;
+
+    /**
+     * 一台云机的包更新进度（内存态，不落盘）。
+     *
+     * <p>状态由云机 agent 驱动：{@code queued → downloading → verifying → extracting
+     * → swapping → done|failed}；ERP 只读这里，不参与判定。</p>
+     */
+    public static final class UpdateProgress {
+        public volatile String state = "queued";
+        public volatile String version = "";
+        public volatile long bytes;
+        public volatile long total;
+        public volatile int percent;
+        public volatile long speedBps;
+        public volatile int etaSec;
+        public volatile long startedAt;
+        public volatile long updatedAt;
+        public volatile long finishedAt;
+        public volatile String error = "";
+        /** 只保留直链的 host，不带 query，避免带签名参数落进 VO/日志。 */
+        public volatile String urlHost = "";
+    }
+
+    /** clientId → 更新进度；ERP 列表与刷新按钮都读它。 */
+    private final Map<String, UpdateProgress> progressByClient = new ConcurrentHashMap<>();
+    /** clientId → 这次下发使用的制品 id（下载完成后按它回填 sha256）。 */
+    private final Map<String, String> progressPackages = new ConcurrentHashMap<>();
+    private volatile BukkitTask progressTask;
 
     public CloudPlayService(WebGame plugin, CloudClientService clients, ClientPackageService packages) {
         this(plugin, clients, packages,
@@ -316,6 +347,18 @@ public final class CloudPlayService {
             if (!ok(resp)) {
                 slots.remove(c.getId(), sessionId);
                 sessions.remove(sessionId);
+                if (resp != null && resp.contains("\"needRedeploy\":true")) {
+                    // 代理拒绝在 prepare 里同步下 200MB：把它转成后台下发，人先看到"正在更新"
+                    ClientPackage needPkg = desiredPackage(c);
+                    if (needPkg != null) {
+                        String needUrl = packages.urlOf(needPkg);
+                        if (!needUrl.isEmpty()) {
+                            startAsyncUpdate(c, needPkg.getId(), needPkg.getVersion(), needUrl,
+                                    needPkg.getSha256(), needPkg.getTargetDir());
+                            return AjaxResult.error("客户端正在更新，请稍后重试（进度可在 ERP 云客户端页查看）");
+                        }
+                    }
+                }
                 return AjaxResult.error("会话准备失败：" + errorOf(resp));
             }
             s.state = Session.STATE_RUNNING;
@@ -327,13 +370,21 @@ public final class CloudPlayService {
             // 也不能让会话无限期占着机器（后来真的 running 时不会再覆盖它）
             s.armAt = s.lastPollAt;
             // 开闸：只注册本会话专属的随机前缀；开不出来就别把玩家放进包装页
-            boolean opened = true;
+            // 关闭同端口转播时没有 upstream 可开，直接使用设备的绝对直播地址。
+            boolean relay = true;
             try {
-                opened = plugin.getCloudClientPages() != null
-                        && plugin.getCloudClientPages().openLive(c.getId(), s.liveSeg);
-            } catch (Throwable t) {
-                LOG.log(Level.WARNING, "开闸失败 " + s.sessionId + ": " + t);
-                opened = false;
+                relay = plugin.getConfig().getBoolean("cloud.same-port-relay", true);
+            } catch (Throwable ignored) {
+            }
+            boolean opened = true;
+            if (relay) {
+                try {
+                    opened = plugin.getCloudClientPages() != null
+                            && plugin.getCloudClientPages().openLive(c.getId(), s.liveSeg);
+                } catch (Throwable t) {
+                    LOG.log(Level.WARNING, "开闸失败 " + s.sessionId + ": " + t);
+                    opened = false;
+                }
             }
             if (!opened) {
                 finish(s, "live-gate-failed");
@@ -381,10 +432,14 @@ public final class CloudPlayService {
         String url = packages.urlOf(pkg);
         Long started = updatingClients.get(c.getId());
         if (started != null) {
-            if (System.currentTimeMillis() - started < UPDATE_MAX_MS) {
+            // 超时按"最后一次进展"算：209MB 在慢链路上要几十分钟，按开始时间算会误判
+            UpdateProgress pr = progressByClient.get(c.getId());
+            long lastProgress = pr == null ? started : pr.updatedAt;
+            if (System.currentTimeMillis() - lastProgress < UPDATE_MAX_MS) {
                 return "updating";
             }
             updatingClients.remove(c.getId());
+            progressByClient.remove(c.getId());
         }
         String err = updateErrors.get(c.getId());
         if (err != null) {
@@ -395,14 +450,15 @@ public final class CloudPlayService {
             // 代理没回话：不拦人，进到 prepare 才知道真相；真有问题那里会报
             return "ok";
         }
-        if (local.equals(want + "|" + pkg.getSha256())) {
+        String expected = pkg.hasSha() ? want + "|" + pkg.getSha256().toLowerCase() : want;
+        if (local.equalsIgnoreCase(expected)) {
             return "ok";
         }
         if (url.isEmpty()) {
             return "err:客户端版本/sha 不符（期望 " + want + "，实际 " + local
-                    + "），且还没有设备上报过 WebGame 基址（report_base）";
+                    + "），且该制品没有可用的下载地址（直链为空，或尚未上报 WebGame 基址）";
         }
-        startAsyncUpdate(c, want, url, pkg.getSha256(), pkg.getTargetDir());
+        startAsyncUpdate(c, pkg.getId(), want, url, pkg.getSha256(), pkg.getTargetDir());
         return "updating";
     }
 
@@ -421,6 +477,10 @@ public final class CloudPlayService {
             }
             Matcher sm = Pattern.compile("\"sha256\"\\s*:\\s*\"([^\"]*)\"").matcher(resp);
             String localSha = sm.find() ? sm.group(1) : "";
+            // 期望 sha 为空（直链首次未回填）时只比版本号，否则 "版本|" 永远不等于 "版本|本地sha"
+            if (sha == null || sha.trim().isEmpty()) {
+                return localVersion;
+            }
             return localVersion + "|" + localSha;
         } catch (Throwable t) {
             LOG.log(Level.FINE, "版本校验失败 " + c.getId() + ": " + t.getMessage());
@@ -428,33 +488,259 @@ public final class CloudPlayService {
         }
     }
 
-    /** 后台更新：下载 → 校验 → 解包 → 换目录，全程不碰玩家的请求线程。 */
-    private void startAsyncUpdate(CloudClient c, String want, String url, String sha, String targetDir) {
+    /** 后台更新：只负责"提交给云机"，进度由云机推送或服务端补拉，不在这条线程里等下载。 */
+    private void startAsyncUpdate(CloudClient c, String packageId, String want, String url, String sha,
+                                  String targetDir) {
         final String clientId = c.getId();
-        updatingClients.put(clientId, System.currentTimeMillis());
+        UpdateProgress pr = new UpdateProgress();
+        pr.state = "queued";
+        pr.version = want;
+        pr.urlHost = hostOf(url);
+        pr.startedAt = pr.updatedAt = System.currentTimeMillis();
+        progressByClient.put(clientId, pr);
+        // 记住这次用的是哪个制品：下载完成后要按它回填 sha256
+        progressPackages.put(clientId, packageId == null ? "" : packageId);
+        updatingClients.put(clientId, pr.startedAt);
+        updateErrors.remove(clientId);
+
         final String token = c.getCloudKey();
         final com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint control = controlEndpoint(c);
         final String body = "{\"url\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(url)
                 + "\",\"sha256\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(sha)
                 + "\",\"version\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(want)
-                + "\",\"targetDir\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(targetDir) + "\"}";
-        LOG.info("客户端 " + clientId + " 版本不符，开始后台更新到 " + want + "：" + url);
+                + "\",\"targetDir\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(targetDir)
+                // 云机自己不知道数字 id，下发时带上，进度推送才能落到对的那一行
+                + "\",\"clientId\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escape(clientId) + "\"}";
+        LOG.info("客户端 " + clientId + " 开始下发 " + want + "：" + url);
         plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+            boolean supportsProgress = false;
             try {
-                String resp = transport.request(control, "/client/redeploy", "POST", body, token, 900_000L);
+                // 老 agent 没有这个端点，会在下载完成后才回 200：那种情况只能按旧语义长等
+                String probe = transport.request(control, "/client/redeploy-status", "GET", null, token, 8_000L);
+                supportsProgress = ok(probe) || probe.contains("\"state\"");
+            } catch (Throwable ignored) {
+                supportsProgress = false;
+            }
+            try {
+                String resp = transport.request(control, "/client/redeploy", "POST", body, token,
+                        supportsProgress ? 8_000L : 900_000L);
                 if (!ok(resp)) {
                     throw new RuntimeException(errorOf(resp));
                 }
-                updateErrors.remove(clientId);
-                LOG.info("客户端 " + clientId + " 更新完成：" + resp);
+                if (!supportsProgress) {
+                    // 老 agent：响应即下载解包完成
+                    markDone(clientId, "", "");
+                    return;
+                }
+                UpdateProgress cur = progressByClient.get(clientId);
+                if (cur != null && "queued".equals(cur.state)) {
+                    cur.state = "accepted";
+                    cur.updatedAt = System.currentTimeMillis();
+                }
+                LOG.info("客户端 " + clientId + " 云机已受理下发，等待进度上报");
             } catch (Throwable t) {
                 String msg = "客户端包更新失败：" + t.getMessage();
+                UpdateProgress cur = progressByClient.get(clientId);
+                if (cur != null) {
+                    cur.state = "failed";
+                    cur.error = msg;
+                    cur.finishedAt = cur.updatedAt = System.currentTimeMillis();
+                }
                 updateErrors.put(clientId, msg);
-                LOG.log(Level.WARNING, "客户端 " + clientId + " " + msg);
-            } finally {
                 updatingClients.remove(clientId);
+                progressPackages.remove(clientId);
+                LOG.log(Level.WARNING, "客户端 " + clientId + " " + msg);
             }
         });
+    }
+
+    /**
+     * 云机推送 / 服务端拉取到的进度。
+     *
+     * <p>JSON 由 agent 生成，字段固定：{@code state/bytes/total/percent/speedBps/etaSec/
+     * version/error/sha256}。这里只做白名单式读取，不把整个 body 透传出去。</p>
+     */
+    public AjaxResult onRemoteProgress(String clientId, String cloudKey, String json) {
+        CloudClient c = findClient(clientId);
+        if (c == null) {
+            return AjaxResult.error("云游戏客户端不存在: " + clientId);
+        }
+        if (cloudKey == null || cloudKey.trim().isEmpty() || !cloudKey.trim().equals(c.getCloudKey())) {
+            return AjaxResult.error("密钥不匹配");
+        }
+        applyProgress(clientId, json);
+        Map<String, Object> data = progressData(clientId);
+        // 顺带把推送间隔下发回去：云机每 N 秒推一次这个 N 永远以服务器配置为准
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("progressIntervalSec", updateIntervalSeconds());
+        settings.put("idleReportIntervalSec", idleReportIntervalSeconds());
+        data.put("settings", settings);
+        return AjaxResult.success("已记录进度", data);
+    }
+
+    private int updateIntervalSeconds() {
+        try {
+            return Math.max(1, Math.min(300,
+                    plugin.getConfig().getInt("cloud.update.progress-interval-seconds", 5)));
+        } catch (Throwable ignored) {
+            return 5;
+        }
+    }
+
+    private int idleReportIntervalSeconds() {
+        try {
+            return Math.max(5, Math.min(3600,
+                    plugin.getConfig().getInt("cloud.update.idle-report-interval-seconds", 60)));
+        } catch (Throwable ignored) {
+            return 60;
+        }
+    }
+
+    /** ERP「刷新进度」：主动向云机拉一次，立刻返回最新状态。 */
+    public AjaxResult pullProgress(String clientId) {
+        CloudClient c = findClient(clientId);
+        if (c == null) {
+            return AjaxResult.error("云游戏客户端不存在: " + clientId);
+        }
+        if (!CloudClient.isUrl(c.getPath())) {
+            return AjaxResult.error("本地页面条目没有客户端包");
+        }
+        if (c.getIp().isEmpty() || c.getPort() <= 0 || c.getCloudKey().isEmpty()) {
+            return AjaxResult.error("该机器尚未上报设备地址/密钥");
+        }
+        try {
+            String resp = transport.request(controlEndpoint(c), "/client/redeploy-status", "GET", null,
+                    c.getCloudKey(), 8_000L);
+            applyProgress(clientId, resp);
+            return AjaxResult.success("已刷新进度", progressData(clientId));
+        } catch (Throwable t) {
+            return AjaxResult.error("读取云机进度失败：" + t.getMessage());
+        }
+    }
+
+    /** ERP 列表用：拿一台机器当前的进度快照（没有则返回 null）。 */
+    public UpdateProgress progressOf(String clientId) {
+        return clientId == null ? null : progressByClient.get(clientId);
+    }
+
+    private void applyProgress(String clientId, String json) {
+        String state = field(json, "state");
+        if (state.isEmpty()) {
+            return;
+        }
+        UpdateProgress pr = progressByClient.computeIfAbsent(clientId, k -> new UpdateProgress());
+        if (isTerminal(pr.state) && ("queued".equals(state) || "accepted".equals(state))) {
+            // 云机开了新任务：重置这一次的进度
+            pr = new UpdateProgress();
+            progressByClient.put(clientId, pr);
+        }
+        long now = System.currentTimeMillis();
+        pr.state = state;
+        pr.bytes = longField(json, "bytes");
+        pr.total = longField(json, "total");
+        pr.percent = intField(json, "percent");
+        pr.speedBps = longField(json, "speedBps");
+        pr.etaSec = intField(json, "etaSec");
+        pr.error = field(json, "error");
+        String version = field(json, "version");
+        if (!version.isEmpty()) {
+            pr.version = version;
+        }
+        pr.updatedAt = now;
+        if (pr.startedAt == 0) {
+            pr.startedAt = now;
+        }
+        if ("done".equals(state)) {
+            markDone(clientId, field(json, "sha256"), version);
+        } else if ("failed".equals(state)) {
+            pr.finishedAt = now;
+            updatingClients.remove(clientId);
+            progressPackages.remove(clientId);
+            if (!pr.error.isEmpty()) {
+                updateErrors.put(clientId, pr.error);
+            }
+        } else {
+            updatingClients.put(clientId, pr.startedAt);
+        }
+    }
+
+    private void markDone(String clientId, String sha, String version) {
+        long now = System.currentTimeMillis();
+        UpdateProgress pr = progressByClient.computeIfAbsent(clientId, k -> new UpdateProgress());
+        pr.state = "done";
+        pr.percent = 100;
+        pr.updatedAt = now;
+        pr.finishedAt = now;
+        if (!version.isEmpty()) {
+            pr.version = version;
+        }
+        updatingClients.remove(clientId);
+        updateErrors.remove(clientId);
+        // 直链首次下载成功：把云机算出来的 sha256 回填到制品，之后就有了"digest"
+        String packageId = progressPackages.remove(clientId);
+        if (sha != null && !sha.trim().isEmpty() && packageId != null && !packageId.isEmpty()) {
+            try {
+                ClientPackage p = packages.find(packageId);
+                if (p != null && p.isLink() && p.getSha256().isEmpty()) {
+                    packages.backfillSha(packageId, sha, pr.total);
+                }
+            } catch (Throwable t) {
+                LOG.log(Level.FINE, "回填 sha256 失败 " + clientId + ": " + t.getMessage());
+            }
+        }
+        LOG.info("客户端 " + clientId + " 更新完成（version=" + pr.version + "）");
+    }
+
+    private Map<String, Object> progressData(String clientId) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        UpdateProgress pr = progressByClient.get(clientId);
+        if (pr == null) {
+            data.put("state", "idle");
+            return data;
+        }
+        data.put("state", pr.state);
+        data.put("version", pr.version);
+        data.put("bytes", pr.bytes);
+        data.put("total", pr.total);
+        data.put("percent", pr.percent);
+        data.put("speedBps", pr.speedBps);
+        data.put("etaSec", pr.etaSec);
+        data.put("error", pr.error);
+        data.put("startedAt", pr.startedAt);
+        data.put("updatedAt", pr.updatedAt);
+        data.put("finishedAt", pr.finishedAt);
+        data.put("urlHost", pr.urlHost);
+        return data;
+    }
+
+    private static String hostOf(String url) {
+        try {
+            String host = new URL(url).getHost();
+            return host == null ? "" : host;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String field(String json, String name) {
+        if (json == null) {
+            return "";
+        }
+        Matcher m = Pattern.compile("\"" + Pattern.quote(name) + "\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+        return m.find() ? m.group(1) : "";
+    }
+
+    private static long longField(String json, String name) {
+        if (json == null) {
+            return 0;
+        }
+        Matcher m = Pattern.compile("\"" + Pattern.quote(name) + "\"\\s*:\\s*(\\d+)").matcher(json);
+        return m.find() ? Long.parseLong(m.group(1)) : 0;
+    }
+
+    private static int intField(String json, String name) {
+        long v = longField(json, name);
+        return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, v));
     }
 
     /** 当前该客户端是否正在更新（ERP/状态展示可用）。 */
@@ -509,11 +795,11 @@ public final class CloudPlayService {
             return AjaxResult.error("客户端包没有版本号，无法比对");
         }
         if (url.isEmpty()) {
-            return AjaxResult.error("还没有设备上报过 WebGame 基址（report_base），代理拿不到包地址");
+            return AjaxResult.error("该制品没有可用的下载地址（直链为空，或尚未上报 WebGame 基址）");
         }
         // 手动下发是"我就是要现在更新"：先清掉上次的失败记录，否则 ensureClientVersion 会一直拦着
         updateErrors.remove(clientId);
-        startAsyncUpdate(c, want, url, pkg.getSha256(), pkg.getTargetDir());
+        startAsyncUpdate(c, pkg.getId(), want, url, pkg.getSha256(), pkg.getTargetDir());
         directory.setPackageReference(clientId, pkg.getId());
         data.put("updating", true);
         data.put("version", want);
@@ -620,6 +906,50 @@ public final class CloudPlayService {
         // 玩家上线事件读的是 Bukkit 状态，必须留在主线程：每 2 秒扫一遍"连服务器"阶段
         stageTask = plugin.getServer().getScheduler().runTaskTimer(
                 plugin, this::scanJoins, 40L, 40L);
+        // 进度兜底：云机 5 秒推一次；推送断了就由这里主动拉，避免 ERP 永远停在 30%
+        progressTask = plugin.getServer().getScheduler().runTaskTimerAsynchronously(
+                plugin, this::pollStaleProgress, 60L, 60L);
+    }
+
+    /**
+     * 只对"还处在中间态、且超过 15 秒没收到推送"的设备补拉一次。
+     *
+     * <p>正常情况下这条路径一次都不会走（推送足够密），它的作用是在云机重启、
+     * 网络抖动、或 ERP 刚打开时不让进度停在旧值上。</p>
+     */
+    private void pollStaleProgress() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, UpdateProgress> e : progressByClient.entrySet()) {
+            UpdateProgress pr = e.getValue();
+            if (isTerminal(pr.state)) {
+                continue;
+            }
+            if (now - pr.updatedAt < PROGRESS_STALE_MS) {
+                continue;
+            }
+            try {
+                pullProgress(e.getKey());
+            } catch (Throwable t) {
+                LOG.log(Level.FINE, "补拉进度失败 " + e.getKey() + ": " + t.getMessage());
+            }
+        }
+        // 超过 15 分钟没有任何进展的中间态，判失败，别让 ERP 一直转圈
+        for (Map.Entry<String, UpdateProgress> e : progressByClient.entrySet()) {
+            UpdateProgress pr = e.getValue();
+            if (!isTerminal(pr.state) && now - pr.updatedAt > UPDATE_MAX_MS) {
+                pr.state = "failed";
+                pr.error = "更新长时间没有进展（超过 " + (UPDATE_MAX_MS / 60000) + " 分钟）";
+                pr.finishedAt = now;
+                pr.updatedAt = now;
+                updatingClients.remove(e.getKey());
+                updateErrors.put(e.getKey(), pr.error);
+                LOG.warning("客户端 " + e.getKey() + " 更新超时：" + pr.error);
+            }
+        }
+    }
+
+    private static boolean isTerminal(String state) {
+        return "done".equals(state) || "failed".equals(state) || "idle".equals(state);
     }
 
     public void stopWatchdog() {
@@ -636,6 +966,14 @@ public final class CloudPlayService {
         if (st != null) {
             try {
                 st.cancel();
+            } catch (Throwable ignored) {
+            }
+        }
+        BukkitTask pt = progressTask;
+        progressTask = null;
+        if (pt != null) {
+            try {
+                pt.cancel();
             } catch (Throwable ignored) {
             }
         }

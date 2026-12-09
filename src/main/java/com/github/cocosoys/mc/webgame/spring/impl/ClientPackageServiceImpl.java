@@ -13,10 +13,14 @@ import com.github.cocosoys.mc.webgame.spring.service.ClientPackageService;
 import java.io.File;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -96,7 +100,14 @@ public class ClientPackageServiceImpl implements ClientPackageService {
 
     @Override
     public String urlOf(ClientPackage p) {
-        if (p == null || p.getPublicPath().isEmpty()) {
+        if (p == null) {
+            return "";
+        }
+        // 直链云游戏包：制品在公网上，云机按原样地址取，不经过本机 HTTP 栈。
+        if (p.isLink()) {
+            return p.getExternalUrl();
+        }
+        if (p.getPublicPath().isEmpty()) {
             return "";
         }
         // Eagler 包直接从 WebGame 托管的 dist 静态目录预览，不依赖云机上报 report_base。
@@ -182,9 +193,42 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                 if (p.isExternal() && body.containsKey("externalUrl")) {
                     String url = str(body.get("externalUrl")).trim();
                     if (!isHttpUrl(url)) {
-                        return AjaxResult.error("外链地址必须以 http:// 或 https:// 开头");
+                        return AjaxResult.error("地址必须以 http:// 或 https:// 开头");
                     }
+                    String hostErr = checkAllowedHost(url);
+                    if (!hostErr.isEmpty()) {
+                        return AjaxResult.error(hostErr);
+                    }
+                    boolean changed = !url.equals(p.getExternalUrl());
                     p.setExternalUrl(url);
+                    if (changed && p.isCloud()) {
+                        // 换链接等于换制品：重新探测，并让版本号跟着新内容走
+                        LinkProbe probe = probeLink(url);
+                        p.setContentLength(probe.length);
+                        p.setLastModified(probe.lastModified);
+                        p.setUrlProbedAt(now());
+                        if (!body.containsKey("version")) {
+                            p.setVersion(deriveVersion(probe));
+                        }
+                        String src = p.getSha256Source();
+                        if (src.isEmpty() || ClientPackage.SHA_AUTO.equals(src) || ClientPackage.SHA_HEADER.equals(src)) {
+                            if (!probe.sha.isEmpty()) {
+                                p.setSha256(probe.sha);
+                                p.setSha256Source(ClientPackage.SHA_HEADER);
+                            } else {
+                                // 上游不给校验头：清空旧值，等首次下载由云机回填
+                                p.setSha256("");
+                                p.setSha256Source("");
+                            }
+                        }
+                    }
+                }
+                if (p.isLink() && body.containsKey("feedUrl")) {
+                    String feed = str(body.get("feedUrl")).trim();
+                    if (!feed.isEmpty() && !isHttpUrl(feed)) {
+                        return AjaxResult.error("发布源地址必须以 http:// 或 https:// 开头");
+                    }
+                    p.setFeedUrl(feed);
                 }
                 if (body.get("enabled") != null) {
                     boolean enabled = toBool(body.get("enabled"), p.isEnabled());
@@ -239,7 +283,8 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         try {
             if (p.isEagler() && !p.isExternal()) {
                 deleteRecursively(new File(plugin.getDataFolder(), "packages/" + p.getFile()));
-            } else if (p.isCloud()) {
+            } else if (p.isCloud() && !str(p.getFile()).isEmpty()) {
+                // 直链制品没有本地文件（file 为空），跳过磁盘清理，避免误删 packages 根目录
                 File f = new File(packagesDir(), p.getFile());
                 File parent = f.getParentFile();
                 boolean nested = parent != null
@@ -479,29 +524,518 @@ public class ClientPackageServiceImpl implements ClientPackageService {
     @Override
     public AjaxResult registerExternal(Map<String, Object> body) {
         try {
+            String type = str(body == null ? null : body.get("type")).trim().toLowerCase();
+            if (type.isEmpty()) {
+                type = ClientPackage.TYPE_EAGLER;
+            }
+            if (!ClientPackage.TYPE_EAGLER.equals(type) && !ClientPackage.TYPE_CLOUD.equals(type)) {
+                return AjaxResult.error("客户端类型只能是 eagler 或 cloud");
+            }
             String url = str(body == null ? null : body.get("externalUrl")).trim();
             if (!isHttpUrl(url)) {
-                return AjaxResult.error("外链地址必须以 http:// 或 https:// 开头");
+                return AjaxResult.error("地址必须以 http:// 或 https:// 开头");
+            }
+            String hostErr = checkAllowedHost(url);
+            if (!hostErr.isEmpty()) {
+                return AjaxResult.error(hostErr);
             }
             String name = str(body == null ? null : body.get("name")).trim();
+            if (name.isEmpty()) {
+                // 只粘贴一个链接时，用 URL 末段兜底命名，管理员不用再想名字
+                name = defaultNameOf(url);
+            }
             if (name.isEmpty()) {
                 return AjaxResult.error("请填写客户端名称");
             }
             ClientPackage p = new ClientPackage();
-            p.setType(ClientPackage.TYPE_EAGLER);
+            p.setType(type);
             p.setName(name);
-            p.setVersion(str(body == null ? null : body.get("version")).trim());
             p.setExternalUrl(url);
             p.setNotes(str(body == null ? null : body.get("notes")).trim());
             p.setSource(ClientPackage.SOURCE_EXTERNAL);
             p.setEnabled(body == null || body.get("enabled") == null || toBool(body.get("enabled"), true));
             p.setUploadedAt(now());
+            if (ClientPackage.TYPE_CLOUD.equals(type)) {
+                String target = str(body == null ? null : body.get("targetDir")).trim();
+                if (target.isEmpty()) {
+                    target = DEFAULT_TARGET_DIR;
+                }
+                if (!isSafeDirName(target)) {
+                    return AjaxResult.error("解包目录只允许字母、数字、点、下划线和横线（1-64 位）");
+                }
+                p.setTargetDir(target);
+                String feed = str(body == null ? null : body.get("feedUrl")).trim();
+                if (!feed.isEmpty() && !isHttpUrl(feed)) {
+                    return AjaxResult.error("发布源地址必须以 http:// 或 https:// 开头");
+                }
+                p.setFeedUrl(feed);
+
+                LinkProbe probe = probeLink(url);
+                p.setContentLength(probe.length);
+                p.setLastModified(probe.lastModified);
+                p.setUrlProbedAt(now());
+
+                String givenVersion = str(body == null ? null : body.get("version")).trim();
+                p.setVersion(givenVersion.isEmpty() ? deriveVersion(probe) : givenVersion);
+
+                String givenSha = str(body == null ? null : body.get("sha256")).trim().toLowerCase();
+                if (!givenSha.isEmpty()) {
+                    if (!isSha256(givenSha)) {
+                        return AjaxResult.error("sha256 需要 64 位十六进制字符");
+                    }
+                    p.setSha256(givenSha);
+                    p.setSha256Source(ClientPackage.SHA_MANUAL);
+                } else if (!probe.sha.isEmpty()) {
+                    // 上游自带校验头：直接采用，管理员什么都不用填
+                    p.setSha256(probe.sha);
+                    p.setSha256Source(probe.shaSource);
+                }
+                if (p.getVersion().isEmpty()) {
+                    return AjaxResult.error("无法从上游派生版本号，请手填版本");
+                }
+            } else {
+                p.setVersion(str(body == null ? null : body.get("version")).trim());
+            }
             String id = saveWithAutoId(p);
             packages.put(id, p);
             refreshPages();
-            return AjaxResult.success("已登记外链客户端：" + name, vo(p));
+            String tip = ClientPackage.TYPE_CLOUD.equals(type) ? "已登记直链客户端：" : "已登记外链客户端：";
+            return AjaxResult.success(tip + name, vo(p));
         } catch (Throwable t) {
             return AjaxResult.error("登记失败：" + t.getMessage());
+        }
+    }
+
+    /** 直链探测结果：能拿到的元数据尽量都拿，拿不到就留空，不阻塞登记。 */
+    private static final class LinkProbe {
+        long length;
+        String lastModified = "";
+        String sha = "";
+        String shaSource = "";
+    }
+
+    /** 发布源轮询任务；不为空表示已经启动过。 */
+    private volatile org.bukkit.scheduler.BukkitTask feedTask;
+
+    @Override
+    public void startFeedWatcher() {
+        if (feedTask != null) {
+            return;
+        }
+        int minutes = 10;
+        try {
+            minutes = Math.max(1, plugin.getConfig().getInt("cloud.update.feed-check-minutes", 10));
+        } catch (Throwable ignored) {
+        }
+        long ticks = minutes * 60L * 20L;
+        feedTask = plugin.getServer().getScheduler().runTaskTimerAsynchronously(
+                plugin, this::checkFeeds, 20L * 30L, ticks);
+        LOG.info("直链发布源轮询已启动：每 " + minutes + " 分钟检查一次");
+    }
+
+    /** 只检查"直链 + 配了发布源"的制品；发现新版本会更新记录，但不会打断正在跑的会话。 */
+    private void checkFeeds() {
+        for (ClientPackage p : packages.values()) {
+            if (p == null || !p.isLink() || p.getFeedUrl().isEmpty()) {
+                continue;
+            }
+            try {
+                refreshFeed(p.getId());
+            } catch (Throwable t) {
+                LOG.log(Level.FINE, "检查发布源失败 " + p.getId() + ": " + t.getMessage());
+            }
+        }
+    }
+
+    /**
+     * HEAD 探直链；不支持 HEAD 的对象存储退回 {@code Range: bytes=0-0} 拿总长。
+     *
+     * <p>只取响应头，不读 body —— 即使服务器忽略 Range 返回 200，也立刻断连，
+     * 不会为了探测把 200MB 拖回本地。</p>
+     */
+    private LinkProbe probeLink(String url) {
+        LinkProbe r = new LinkProbe();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("HEAD");
+            conn.setConnectTimeout(8_000);
+            conn.setReadTimeout(8_000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "WebGame-ClientPackage/1.0");
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 400) {
+                long len = conn.getContentLengthLong();
+                if (len > 0) {
+                    r.length = len;
+                }
+                r.lastModified = str(conn.getHeaderField("Last-Modified"));
+                String checksum = str(conn.getHeaderField("X-Checksum-Sha256")).trim();
+                if (isSha256(checksum)) {
+                    r.sha = checksum.toLowerCase();
+                    r.shaSource = ClientPackage.SHA_HEADER;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 探测失败不影响登记：管理员仍可保存，之后由云机首次下载回填
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        if (r.length > 0) {
+            return r;
+        }
+        HttpURLConnection range = null;
+        try {
+            range = (HttpURLConnection) new URL(url).openConnection();
+            range.setRequestMethod("GET");
+            range.setRequestProperty("Range", "bytes=0-0");
+            range.setConnectTimeout(8_000);
+            range.setReadTimeout(8_000);
+            range.setInstanceFollowRedirects(true);
+            range.setRequestProperty("User-Agent", "WebGame-ClientPackage/1.0");
+            int code = range.getResponseCode();
+            String contentRange = str(range.getHeaderField("Content-Range"));
+            long total = parseTotal(contentRange);
+            if (total <= 0) {
+                long len = range.getContentLengthLong();
+                if (len > 0) {
+                    total = len;
+                }
+            }
+            if (total > 0) {
+                r.length = total;
+            }
+            if (r.lastModified.isEmpty()) {
+                r.lastModified = str(range.getHeaderField("Last-Modified"));
+            }
+            if (r.sha.isEmpty()) {
+                String checksum = str(range.getHeaderField("X-Checksum-Sha256")).trim();
+                if (isSha256(checksum)) {
+                    r.sha = checksum.toLowerCase();
+                    r.shaSource = ClientPackage.SHA_HEADER;
+                }
+            }
+            if (code >= 400) {
+                LOG.log(Level.FINE, "直链探测返回 " + code + "：" + url);
+            }
+        } catch (Throwable ignored) {
+            // 与 HEAD 同样：探测是尽力而为
+        } finally {
+            if (range != null) {
+                range.disconnect();
+            }
+        }
+        return r;
+    }
+
+    /** 解析 {@code Content-Range: bytes 0-0/219268934} 的总长。 */
+    private static long parseTotal(String contentRange) {
+        if (contentRange == null) {
+            return 0;
+        }
+        int slash = contentRange.lastIndexOf('/');
+        if (slash < 0) {
+            return 0;
+        }
+        try {
+            return Long.parseLong(contentRange.substring(slash + 1).trim());
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /**
+     * 版本号跟着内容走：只用 Last-Modified 与 Content-Length 派生，不取 ETag
+     * （部分 CDN 的 ETag 每次请求都变，会把版本号抖成发布事故）。
+     */
+    private static String deriveVersion(LinkProbe probe) {
+        String stamp;
+        if (probe.lastModified != null && !probe.lastModified.isEmpty()) {
+            try {
+                ZonedDateTime z = ZonedDateTime.parse(probe.lastModified, DateTimeFormatter.RFC_1123_DATE_TIME);
+                stamp = z.withZoneSameInstant(ZoneOffset.UTC)
+                        .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+            } catch (Throwable ignored) {
+                stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"));
+            }
+        } else {
+            stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"));
+        }
+        return stamp + "-" + (probe.length > 0 ? String.valueOf(probe.length) : "0");
+    }
+
+    /** 白名单：空列表 = 允许所有；支持精确 host、{@code *.example.com} 后缀与单个 IP。 */
+    private String checkAllowedHost(String url) {
+        String host;
+        try {
+            host = new URL(url).getHost();
+        } catch (Throwable t) {
+            return "无法解析直链域名：" + url;
+        }
+        host = host == null ? "" : host.toLowerCase();
+        boolean blockPrivate = false;
+        try {
+            blockPrivate = plugin.getConfig().getBoolean("cloud.update.block-private-hosts", false);
+        } catch (Throwable ignored) {
+        }
+        if (blockPrivate && isPrivateHost(host)) {
+            return "直链指向私网/回环地址 " + host + "，但 cloud.update.block-private-hosts 已开启";
+        }
+        List<String> allowed = new ArrayList<>();
+        try {
+            allowed = plugin.getConfig().getStringList("cloud.update.allowed-hosts");
+        } catch (Throwable ignored) {
+        }
+        if (allowed == null || allowed.isEmpty()) {
+            return "";
+        }
+        for (String rule : allowed) {
+            if (rule == null) {
+                continue;
+            }
+            String r = rule.trim().toLowerCase();
+            if (r.isEmpty()) {
+                continue;
+            }
+            if (r.startsWith("*.")) {
+                if (host.endsWith(r.substring(1)) || host.equals(r.substring(2))) {
+                    return "";
+                }
+            } else if (host.equals(r)) {
+                return "";
+            }
+        }
+        return "直链域名 " + host + " 不在 cloud.update.allowed-hosts 白名单里";
+    }
+
+    /** 只做粗判：回环、A/B/C 类私网、链路本地与 IPv6 本地地址。 */
+    private static boolean isPrivateHost(String host) {
+        if (host.isEmpty() || "localhost".equals(host) || "::1".equals(host) || "[::1]".equals(host)) {
+            return true;
+        }
+        if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) {
+            return true;
+        }
+        String[] parts = host.split("\\.");
+        if (parts.length != 4) {
+            return false;
+        }
+        int a;
+        int b;
+        try {
+            a = Integer.parseInt(parts[0]);
+            b = Integer.parseInt(parts[1]);
+        } catch (Throwable ignored) {
+            return false;
+        }
+        if (a == 127 || a == 10 || a == 0) {
+            return true;
+        }
+        if (a == 192 && b == 168) {
+            return true;
+        }
+        if (a == 172 && b >= 16 && b <= 31) {
+            return true;
+        }
+        return a == 169 && b == 254;
+    }
+
+    private static String defaultNameOf(String url) {
+        try {
+            String path = new URL(url).getPath();
+            if (path == null || path.isEmpty()) {
+                return "";
+            }
+            int slash = path.lastIndexOf('/');
+            String leaf = slash >= 0 ? path.substring(slash + 1) : path;
+            if (leaf.toLowerCase().endsWith(".zip")) {
+                leaf = leaf.substring(0, leaf.length() - 4);
+            }
+            return leaf;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean isSafeDirName(String name) {
+        return name != null && name.matches("[A-Za-z0-9._-]{1,64}");
+    }
+
+    private static boolean isSha256(String s) {
+        return s != null && s.trim().matches("[A-Fa-f0-9]{64}");
+    }
+
+    // ===== 直链元数据：探测 / 发布源 / sha 回填 =====
+
+    @Override
+    public AjaxResult probe(String id) {
+        ClientPackage p = find(id);
+        if (p == null) {
+            return AjaxResult.error("制品不存在：" + id);
+        }
+        if (!p.isLink()) {
+            return AjaxResult.error("只有直链云游戏包支持探测，本机制品不在公网");
+        }
+        String hostErr = checkAllowedHost(p.getExternalUrl());
+        if (!hostErr.isEmpty()) {
+            return AjaxResult.error(hostErr);
+        }
+        LinkProbe probe = probeLink(p.getExternalUrl());
+        long oldLength = p.getContentLength();
+        String oldModified = p.getLastModified();
+        boolean changed = (probe.length > 0 && oldLength > 0 && probe.length != oldLength)
+                || (!probe.lastModified.isEmpty() && !oldModified.isEmpty()
+                && !probe.lastModified.equals(oldModified));
+
+        p.setContentLength(probe.length);
+        p.setLastModified(probe.lastModified);
+        p.setUrlProbedAt(now());
+        if (!probe.sha.isEmpty() && !ClientPackage.SHA_MANUAL.equals(p.getSha256Source())) {
+            p.setSha256(probe.sha);
+            p.setSha256Source(ClientPackage.SHA_HEADER);
+        }
+        if (changed) {
+            // 上游内容变了：版本号跟着走，旧的回填值不再可信
+            p.setVersion(deriveVersion(probe));
+            if (ClientPackage.SHA_AUTO.equals(p.getSha256Source())) {
+                p.setSha256("");
+                p.setSha256Source("");
+            }
+        }
+        store.save(p);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("size", p.getContentLength());
+        data.put("lastModified", p.getLastModified());
+        data.put("version", p.getVersion());
+        data.put("sha256Source", p.getSha256Source());
+        data.put("changed", changed);
+        return AjaxResult.success("已探测直链元数据", data);
+    }
+
+    @Override
+    public AjaxResult refreshFeed(String id) {
+        ClientPackage p = find(id);
+        if (p == null) {
+            return AjaxResult.error("制品不存在：" + id);
+        }
+        if (!p.isLink() || p.getFeedUrl().isEmpty()) {
+            return AjaxResult.error("该制品没有配置发布源地址");
+        }
+        String hostErr = checkAllowedHost(p.getFeedUrl());
+        if (!hostErr.isEmpty()) {
+            return AjaxResult.error(hostErr);
+        }
+        String raw;
+        try {
+            raw = httpGet(p.getFeedUrl(), 8_000);
+        } catch (Throwable t) {
+            return AjaxResult.error("读取发布源失败：" + t.getMessage());
+        }
+        String version = jsonField(raw, "version");
+        String url = jsonField(raw, "url");
+        String sha = jsonField(raw, "sha256").toLowerCase();
+        if (version.isEmpty()) {
+            return AjaxResult.error("发布源内容缺少 version 字段");
+        }
+        if (!url.isEmpty() && !isHttpUrl(url)) {
+            return AjaxResult.error("发布源给出的 url 不是 http(s) 地址");
+        }
+        if (!sha.isEmpty() && !isSha256(sha)) {
+            return AjaxResult.error("发布源给出的 sha256 不合法");
+        }
+        if (version.equals(p.getVersion())) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("upToDate", true);
+            data.put("version", version);
+            return AjaxResult.success("已是最新版本 " + version, data);
+        }
+        if (!url.isEmpty()) {
+            p.setExternalUrl(url);
+        }
+        p.setVersion(version);
+        if (!sha.isEmpty()) {
+            p.setSha256(sha);
+            p.setSha256Source(ClientPackage.SHA_MANUAL);
+        } else {
+            p.setSha256("");
+            p.setSha256Source("");
+        }
+        LinkProbe probe = probeLink(p.getExternalUrl());
+        p.setContentLength(probe.length);
+        p.setLastModified(probe.lastModified);
+        p.setUrlProbedAt(now());
+        if (!probe.sha.isEmpty() && p.getSha256().isEmpty()) {
+            p.setSha256(probe.sha);
+            p.setSha256Source(ClientPackage.SHA_HEADER);
+        }
+        store.save(p);
+        refreshPages();
+        LOG.info("直链制品 " + p.getId() + " 发布源发现新版本 " + version + "：" + p.getExternalUrl());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("upToDate", false);
+        data.put("version", version);
+        data.put("url", p.getExternalUrl());
+        data.put("size", p.getContentLength());
+        data.put("sha256Source", p.getSha256Source());
+        return AjaxResult.success("发布源有新版本 " + version + "，已更新制品记录，等待下发", data);
+    }
+
+    @Override
+    public AjaxResult backfillSha(String id, String sha256, long size) {
+        ClientPackage p = find(id);
+        if (p == null) {
+            return AjaxResult.error("制品不存在：" + id);
+        }
+        String s = sha256 == null ? "" : sha256.trim().toLowerCase();
+        if (!isSha256(s)) {
+            return AjaxResult.error("回填的 sha256 不合法");
+        }
+        // 管理员手填的值有更高优先级，不被云机覆盖
+        if (ClientPackage.SHA_MANUAL.equals(p.getSha256Source()) && !p.getSha256().isEmpty()) {
+            return AjaxResult.success("该制品已有手填 sha256，保留原值", vo(p));
+        }
+        p.setSha256(s);
+        p.setSha256Source(ClientPackage.SHA_AUTO);
+        if (size > 0) {
+            p.setContentLength(size);
+        }
+        p.setUrlProbedAt(now());
+        store.save(p);
+        LOG.info("直链制品 " + p.getId() + " 已按首次下载结果回填 sha256：" + s);
+        return AjaxResult.success("已回填 sha256", vo(p));
+    }
+
+    private static String jsonField(String json, String name) {
+        if (json == null || json.isEmpty()) {
+            return "";
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"" + java.util.regex.Pattern.quote(name) + "\"\\s*:\\s*\"([^\"]*)\"")
+                .matcher(json);
+        return m.find() ? m.group(1) : "";
+    }
+
+    /** 只读发布源/探测这类小响应；最多读 64KB，避免被一个超大响应拖住。 */
+    private static String httpGet(String url, int timeoutMs) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(timeoutMs);
+        conn.setReadTimeout(timeoutMs);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "WebGame-ClientPackage/1.0");
+        try {
+            InputStream in = conn.getInputStream();
+            byte[] buf = new byte[65536];
+            int n = 0;
+            int r;
+            while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) {
+                n += r;
+            }
+            in.close();
+            return new String(buf, 0, n, "UTF-8");
+        } finally {
+            conn.disconnect();
         }
     }
 

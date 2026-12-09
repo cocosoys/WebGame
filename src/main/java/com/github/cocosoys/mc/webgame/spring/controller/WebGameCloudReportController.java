@@ -133,6 +133,58 @@ public class WebGameCloudReportController {
         return AjaxResult.success("ok", data);
     }
 
+    /**
+     * 云机主动推送下载/解包进度：{@code POST /cloud/client-progress}。
+     *
+     * <p>复用与 {@code /cloud/report} 相同的 TOFU 密钥：body 里必须带 {@code clientId}，
+     * 头里必须带该设备自己的 {@code X-Cloud-Key}。响应回可调参数（推送间隔），
+     * 于是"云机每 N 秒推一次"这个 N 永远以服务器配置为准，不需要改云机本地文件。</p>
+     */
+    @ApiName("云机下载进度上报")
+    @PostMapping("/client-progress")
+    public AjaxResult clientProgress(@RequestBody Map<String, Object> body) {
+        Map<String, Object> payload = body == null ? new LinkedHashMap<>() : body;
+        Object id = payload.get("clientId");
+        String clientId = id == null ? "" : String.valueOf(id).trim();
+        if (clientId.isEmpty()) {
+            return AjaxResult.error("缺少 clientId");
+        }
+        com.github.cocosoys.mc.webgame.web.cloud.CloudPlayService play = plugin.getCloudPlayService();
+        if (play == null) {
+            return AjaxResult.error("云游戏会话服务未就绪");
+        }
+        String key = headerCloudKey();
+        return play.onRemoteProgress(clientId, key, toJson(payload));
+    }
+
+    /** 把上报体重新序列化成 agent 约定的固定字段，避免把任意 body 透传进服务层。 */
+    private String toJson(Map<String, Object> payload) {
+        StringBuilder sb = new StringBuilder("{");
+        String[] keys = {"state", "bytes", "total", "percent", "speedBps", "etaSec", "version", "error", "sha256"};
+        boolean first = true;
+        for (String k : keys) {
+            Object v = payload.get(k);
+            if (v == null) {
+                continue;
+            }
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append('"').append(k).append("\":");
+            if (v instanceof Number) {
+                sb.append(v);
+            } else {
+                sb.append('"').append(escape(String.valueOf(v))).append('"');
+            }
+        }
+        return sb.append('}').toString();
+    }
+
+    private static String escape(String s) {
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
     private String headerCloudKey() {
         ApiRequestContext ctx = ApiRequestContext.current();
         if (ctx == null) {

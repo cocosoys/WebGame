@@ -98,3 +98,19 @@ cloud:
   #   recent  = 最久没被用过的优先（轮转，避免总压着一台机器）
   pool:
     strategy: "order"
+  # 客户端包更新（直链制品）：云机自己从公网拉 zip，进度回报到这里。
+  update:
+    # 云机在「下载/解包」期间每 N 秒推送一次进度；它从本接口的响应里读这个值，
+    # 所以改这里就能调节所有云机，不需要改云机上的任何文件。
+    progress-interval-seconds: 5
+    # 没有更新任务时，云机顺带汇报一次"我空闲"的间隔（秒），用于顺手刷新配置。
+    idle-report-interval-seconds: 60
+    # 直链白名单：留空 = 允许所有公网地址（默认）。填了就只放行命中项，
+    # 支持精确域名、单个 IP，以及 *.example.com 这种后缀通配。
+    allowed-hosts: []
+    # 是否额外禁止私网/回环地址。默认 false（不少自建对象存储就在内网）；
+    # 直链全部指向公网时建议置 true。
+    block-private-hosts: false
+    # 发布源轮询：带 feedUrl 的直链制品，每隔多少分钟去拉一次 latest.json。
+    # 只在发现新版本时更新制品记录，不会自动打断正在跑的会话。
+    feed-check-minutes: 10

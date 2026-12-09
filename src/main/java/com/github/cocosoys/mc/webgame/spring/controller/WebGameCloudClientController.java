@@ -172,4 +172,14 @@ public class WebGameCloudClientController {
         }
         return playService.pushUpdate(id, packageId);
     }
+
+    @ApiName("主动刷新云机下载进度")
+    @ApiPermission("webgame.erp.cloudclients.edit")
+    @PostMapping("/progress-refresh")
+    public AjaxResult progressRefresh(@RequestParam(name = "id", required = true) String id) {
+        if (playService == null) {
+            return AjaxResult.error("云游戏会话服务未就绪");
+        }
+        return playService.pullProgress(id);
+    }
 }

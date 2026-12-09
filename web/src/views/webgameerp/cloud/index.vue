@@ -154,8 +154,29 @@
           <el-tag v-if="scope.row.missing" size="mini" type="danger" style="margin-left: 6px">缺失</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" width="320">
+      <el-table-column label="更新进度" align="center" width="160">
         <template slot-scope="scope">
+          <template v-if="scope.row.updatePhase && scope.row.updatePhase !== 'idle'">
+            <el-progress
+              :percentage="scope.row.updatePercent || 0"
+              :status="progressStatus(scope.row.updatePhase)"
+              :stroke-width="10"
+            />
+            <div class="runtime-hint" :title="scope.row.updateUrlHost">{{ phaseLabel(scope.row) }}</div>
+          </template>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" align="center" width="380">
+        <template slot-scope="scope">
+          <el-button
+            v-if="scope.row.source === 'url'"
+            type="text"
+            size="mini"
+            :loading="progressId === scope.row.id"
+            :disabled="!scope.row.address"
+            @click="handleProgress(scope.row)"
+          >刷新进度</el-button>
           <el-button
             type="text"
             size="mini"
@@ -390,7 +411,8 @@ import {
   listClientPackages,
   listCloudBindings,
   requestCloudBinding,
-  releaseCloudBinding
+  releaseCloudBinding,
+  refreshCloudClientProgress
 } from '@/api/erp'
 import Sortable from 'sortablejs'
 
@@ -418,6 +440,7 @@ export default {
       allowSelectSaving: false,
       refreshingAll: false,
       refreshingId: '',
+      progressId: '',
       pushingId: '',
       scope: 'all',
       scopes: [],
@@ -825,6 +848,47 @@ export default {
       }).catch(() => {}).finally(() => {
         this.pushingId = ''
       })
+    },
+    // 主动拉一次云机下载进度（推送不可达时兜底）
+    handleProgress(row) {
+      if (!row.address) {
+        this.$message.error('该条目未配置设备地址（ip:port）')
+        return
+      }
+      this.progressId = String(row.id)
+      refreshCloudClientProgress(row.id).then(res => {
+        this.$modal.msgSuccess((res && res.msg) || '已刷新进度')
+        this.getList()
+      }).catch(() => {}).finally(() => {
+        this.progressId = ''
+      })
+    },
+    progressStatus(phase) {
+      if (phase === 'done') return 'success'
+      if (phase === 'failed') return 'exception'
+      return ''
+    },
+    phaseLabel(row) {
+      const map = {
+        queued: '排队中',
+        accepted: '云机已受理',
+        downloading: '下载中',
+        verifying: '校验中',
+        extracting: '解包中',
+        swapping: '切换目录',
+        done: '完成',
+        failed: '失败'
+      }
+      const base = map[row.updatePhase] || row.updatePhase
+      if (row.updatePhase === 'failed' && row.updateError) return base + '：' + row.updateError
+      if (row.updatePhase === 'downloading') {
+        const mb = (Number(row.updateBytes || 0) / 1048576).toFixed(1)
+        const total = row.updateTotal ? (Number(row.updateTotal) / 1048576).toFixed(1) + ' MB' : '?'
+        const speed = row.updateSpeedBps ? (Number(row.updateSpeedBps) / 1048576).toFixed(1) + ' MB/s' : ''
+        return `${mb}/${total} ${speed}`
+      }
+      if (Number(row.updatePercent) > 0) return base + ' ' + row.updatePercent + '%'
+      return base
     },
     handleRefresh(row) {
       if (!row.address) {
