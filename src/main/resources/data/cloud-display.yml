@@ -1,0 +1,22 @@
+# WebGame 云游戏显示参数表（YAML 模式）
+# 根节点 = 表名，键 = SOYS @TableId(AUTO) 生成的数字 id。
+# scope: "*" = 全局默认；"<云机 id>" = 单机覆盖（同一字段单机优先，未覆盖的字段回落全局）。
+# model: exclusive（真全屏，等同 F11）| windowed（窗口化，调试用，会留标题栏与边框）
+# width/height: 0 = 跟随串流分辨率（推荐）；填非 0 则按该尺寸开窗。
+#   ※ MC 1.12.2 的 LWJGL2 会把 --width/--height 当客户区，再叠 16px 边框 + 20px 标题栏，
+#     所以填 1920x1080 在这个版本上会超出桌面一圈，露出标题栏和任务栏。0 才不会越界。
+# taskbar: always（串流期间一定藏）| auto（跟随 kiosk）| never（不动任务栏）
+# gui_scale: 0 = 不改（沿用客户端已存的值），1-4 显式写入 options.txt
+# max_fps: 0 = 不改，其余写入 options.txt 的 maxFps
+# 生效时机：下一次会话开始前由服务端下发，云机在启动游戏前落盘，因此不会中途变窗口形态。
+cloud-display:
+  '1':
+    id: 1
+    scope: '*'
+    model: exclusive
+    width: 0
+    height: 0
+    taskbar: always
+    gui_scale: 2
+    max_fps: 120
+    updated_at: ''

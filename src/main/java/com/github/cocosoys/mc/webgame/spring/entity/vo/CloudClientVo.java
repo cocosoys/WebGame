@@ -79,7 +79,17 @@ public class CloudClientVo {
     private String clientRoot = "";
     /** WebGame 期望的客户端包版本（config.yml 的 cloud.client-update.version）。 */
     private String expectedVersion = "";
-    /** 实际版本与期望版本是否一致（期望为空时视为一致）。 */
+    /**
+     * 云机<b>实际</b>装着的客户端版本（来自 agent {@code /client/verify} 的 version，
+     * 120 秒缓存）。空串 = 没探到（云机离线 / 还没装客户端 / 旧版 agent 不报）。
+     *
+     * <p>这个字段是 {@link #versionMatch} 的唯一依据。在此之前这里比的是
+     * {@code CloudClient.version} —— 那是 <b>cloud-stream 服务自身的版本</b>
+     * （0.4.1 之类），跟 Minecraft 客户端版本是两回事，于是 "1.20.1 ≠ 0.4.1"
+     * 让每一行都显示"版本不一致"，管理员看多了就不再看这一列。</p>
+     */
+    private String clientVersion = "";
+    /** 实际版本与期望版本是否一致（期望为空或实际未知时视为一致，不制造假告警）。 */
     private boolean versionMatch = true;
     /** 该机器当前是否被会话占用。 */
     private boolean busy;
@@ -154,6 +164,14 @@ public class CloudClientVo {
 
     public void setExpectedVersion(String expectedVersion) {
         this.expectedVersion = expectedVersion == null ? "" : expectedVersion;
+    }
+
+    public String getClientVersion() {
+        return clientVersion;
+    }
+
+    public void setClientVersion(String clientVersion) {
+        this.clientVersion = clientVersion == null ? "" : clientVersion;
     }
 
     public boolean isVersionMatch() {

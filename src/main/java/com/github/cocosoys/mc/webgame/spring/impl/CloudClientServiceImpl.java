@@ -1560,8 +1560,17 @@ public class CloudClientServiceImpl implements CloudClientService {
             }
             vo.setExpectedVersion(expected);
             vo.setPackageName(pkgName);
-            vo.setVersionMatch(expected.isEmpty() || expected.equals(c.getVersion()));
+            // 版本一致性比的必须是"云机上真实装着的客户端版本"。原来这里比的是
+            // c.getVersion()，那是 cloud-stream **服务自身**的版本（0.4.1 一类），
+            // 与 Minecraft 客户端版本无关 —— 于是 "1.20.1 ≠ 0.4.1" 让每一行都
+            // 报不一致。真实值只能问云机（agent /client/verify，缓存 120 秒），
+            // 探不到就留空，不判 false（云机离线不等于版本错了）。
             com.github.cocosoys.mc.webgame.web.cloud.CloudPlayService play = plugin.getCloudPlayService();
+            String actualVersion = play == null ? "" : play.clientVersionOf(c, expected);
+            vo.setClientVersion(actualVersion);
+            vo.setVersionMatch(expected.isEmpty()
+                    || actualVersion.isEmpty()
+                    || expected.equalsIgnoreCase(actualVersion));
             if (play != null) {
                 vo.setEndUnconfirmed(play.hasUnconfirmedEnd(c.getId()));
                 vo.setBusy(play.isBusy(c.getId()));

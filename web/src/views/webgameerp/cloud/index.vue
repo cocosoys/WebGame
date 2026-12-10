@@ -16,6 +16,14 @@
           @click="handleRefreshAll"
         >全部刷新</el-button>
       </el-col>
+      <el-col :span="1.5">
+        <el-button
+          type="info"
+          icon="el-icon-full-screen"
+          size="mini"
+          @click="openDisplay(null)"
+        >全局显示参数</el-button>
+      </el-col>
       <el-col :span="7">
         <span class="entry-hint">允许玩家自选客户端：</span>
         <el-switch
@@ -213,6 +221,7 @@
                 @click="handleMore('default', scope.row)"
               >设为默认设备</el-button>
               <el-button type="text" size="mini" @click="handleMore('key', scope.row)">密钥</el-button>
+              <el-button type="text" size="mini" @click="handleMore('display', scope.row)">显示参数</el-button>
               <el-button
                 type="text"
                 size="mini"
@@ -397,6 +406,72 @@
         <el-button type="primary" size="small" :disabled="!pushPackageId" :loading="pushingId !== ''" @click="confirmPush">确认下发</el-button>
       </span>
     </el-dialog>
+
+    <el-dialog
+      :title="displayClientId ? ('显示参数 · ' + displayClientName) : '全局显示参数（所有未单独配置的云机）'"
+      :visible.sync="displayVisible"
+      width="600px"
+      :close-on-click-modal="false"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="保存后在下一次会话生效：会话开始前由服务端下发，云机在启动游戏前写进 options.txt 与实例描述，跑到一半不会改窗口形态。"
+      />
+      <el-form ref="displayForm" :model="displayForm" label-width="110px" size="small">
+        <el-form-item label="全屏形态">
+          <el-radio-group v-model="displayForm.model">
+            <el-radio label="exclusive">真全屏（等同 F11）</el-radio>
+            <el-radio label="windowed">窗口化（调试用）</el-radio>
+          </el-radio-group>
+          <div class="form-hint">
+            真全屏由 MC 自己按桌面尺寸开窗，任务栏另由下面的开关处理；窗口化会留标题栏与边框。
+          </div>
+        </el-form-item>
+        <el-form-item label="窗口尺寸">
+          <el-input-number v-model="displayForm.width" :min="0" :max="7680" :step="1" controls-position="right" style="width: 130px" />
+          <span style="margin: 0 6px">×</span>
+          <el-input-number v-model="displayForm.height" :min="0" :max="4320" :step="1" controls-position="right" style="width: 130px" />
+          <div class="form-hint">
+            0 × 0 = 跟随串流分辨率（推荐）。填 1920 × 1080 在 <b>1.12.2</b> 上会越界：
+            LWJGL2 把这两个值当客户区，再叠 16px 边框 + 20px 标题栏，总共 1936×1100，
+            比 1080p 桌面还大 —— 那正是"上面有标题栏、下面有任务栏"的来由。
+          </div>
+        </el-form-item>
+        <el-form-item label="任务栏">
+          <el-radio-group v-model="displayForm.taskbar">
+            <el-radio label="always">串流期间一定藏</el-radio>
+            <el-radio label="auto">跟随 kiosk</el-radio>
+            <el-radio label="never">不动任务栏</el-radio>
+          </el-radio-group>
+          <div class="form-hint">
+            任务栏带 WS_EX_TOPMOST，比全屏游戏更"顶层"；不藏就会在画面底部露一条。
+            always 与 kiosk 配置无关，会话启动前由云机调一次控制端点。
+          </div>
+        </el-form-item>
+        <el-form-item label="GUI 缩放">
+          <el-input-number v-model="displayForm.guiScale" :min="1" :max="4" :step="1" controls-position="right" style="width: 130px" />
+          <div class="form-hint">写入 options.txt 的 guiScale；1 = 界面最小、4 = 最大。</div>
+        </el-form-item>
+        <el-form-item label="帧率上限">
+          <el-input-number v-model="displayForm.maxFps" :min="0" :max="260" :step="10" controls-position="right" style="width: 130px" />
+          <div class="form-hint">写入 maxFps；0 = 不改（保留客户端已存的值）。</div>
+        </el-form-item>
+      </el-form>
+      <span slot="footer">
+        <el-button
+          v-if="displayClientId"
+          size="small"
+          style="float: left; color: #f56c6c"
+          :loading="displaySaving"
+          @click="resetDisplay"
+        >回落全局默认</el-button>
+        <el-button size="small" :disabled="displaySaving" @click="displayVisible = false">取消</el-button>
+        <el-button type="primary" size="small" :loading="displaySaving" @click="saveDisplay">保存</el-button>
+      </span>
+    </el-dialog>
   </div>
 </template>
 
@@ -421,7 +496,11 @@ import {
   listCloudBindings,
   requestCloudBinding,
   releaseCloudBinding,
-  refreshCloudClientProgress
+  refreshCloudClientProgress,
+  listCloudDisplay,
+  resolveCloudDisplay,
+  saveCloudDisplay,
+  resetCloudDisplay
 } from '@/api/erp'
 import Sortable from 'sortablejs'
 
@@ -436,6 +515,16 @@ const emptyEditForm = () => ({
   aliasesText: '',
   pool: '',
   adminScope: ''
+})
+
+/** 显示参数表单：与服务端 cloud-display.yml 的字段一一对应。 */
+const emptyDisplayForm = () => ({
+  model: 'exclusive',
+  width: 0,
+  height: 0,
+  taskbar: 'always',
+  guiScale: 2,
+  maxFps: 120
 })
 
 export default {
@@ -465,7 +554,13 @@ export default {
       pushPackageId: '',
       /** 绑定台账：按地址与设备记录对齐，不按设备 ID（地址才是绑定的键）。 */
       bindings: [],
-      bindingBusyId: ''
+      bindingBusyId: '',
+      /** 显示参数（全局默认 + 单机覆盖）；displayClientId 为空表示正在编辑全局。 */
+      displayVisible: false,
+      displaySaving: false,
+      displayClientId: '',
+      displayClientName: '',
+      displayForm: emptyDisplayForm()
     }
   },
   computed: {
@@ -902,12 +997,82 @@ export default {
         case 'push': this.openPush(row); break
         case 'default': this.handleSetDefault(row); break
         case 'key': this.handleUpdateKey(row); break
+        case 'display': this.openDisplay(row); break
         case 'forceEnd': this.handleForceEnd(row); break
         case 'restart': this.handleRestart(row); break
         case 'openPage': this.openPage(row); break
         case 'copyEntry': this.copyText(liveUrl(row)); break
         default: break
       }
+    },
+    /**
+     * 打开显示参数弹窗。row 为空 = 编辑全局默认。
+     *
+     * 编辑单机时先走 /resolve 拿"这台机器最终生效的值"（单机覆盖优先、未覆盖的字段回落
+     * 全局），这样管理员看到的是真实生效结果，改完保存就落成这台机器的完整覆盖行 ——
+     * 不会出现"只改了宽度、其余字段悄悄沿用旧全局"的歧义。
+     */
+    openDisplay(row) {
+      this.displayClientId = row ? String(row.id) : ''
+      this.displayClientName = row ? (row.name || row.id) : ''
+      this.displayForm = emptyDisplayForm()
+      this.displayVisible = true
+      // 单机走 /resolve：它做"单机覆盖优先、未覆盖字段回落全局"的三层合并，管理员看到的
+      // 就是这台机器下一次会话真正会生效的值。
+      //
+      // 曾经这里统一走 /list，再用 scope 命中不到就塞 defaults —— 那是**代码里的兜底常量**
+      // （exclusive/0×0/always/2/120），不是管理员改过的全局行。结果：管理员把全局 GUI 缩放
+      // 调成 3、帧率 200，点开某台没单独配置过的机器，弹窗仍显示 2 / 120，看着像"保存没生效"。
+      if (this.displayClientId) {
+        resolveCloudDisplay(this.displayClientId).then(res => {
+          const profile = (res && res.data && res.data.profile) || null
+          if (profile) this.fillDisplayForm(profile)
+        }).catch(() => {})
+        return
+      }
+      // 全局：优先用已落盘的那一行，没有才用代码兜底常量。
+      listCloudDisplay().then(res => {
+        const data = (res && res.data) || {}
+        const rows = data.rows || []
+        const hit = rows.find(r => String(r.scope) === '*')
+        if (hit) this.fillDisplayForm(hit)
+        else if (data.defaults) this.fillDisplayForm(data.defaults)
+      }).catch(() => {})
+    },
+    fillDisplayForm(row) {
+      this.displayForm = {
+        model: row.model || 'exclusive',
+        width: Number(row.width) || 0,
+        height: Number(row.height) || 0,
+        taskbar: row.taskbar || 'always',
+        guiScale: Number(row.guiScale) || 2,
+        maxFps: Number(row.maxFps) || 120
+      }
+    },
+    saveDisplay() {
+      if (this.displayForm.model === 'windowed' && this.displayForm.width > 0 && this.displayForm.height > 0) {
+        // 只提醒不拦：窗口化 + 指定尺寸是合法调试组合，只是别让人以为它能盖住整屏
+        this.$message.warning('窗口化 + 固定尺寸会留标题栏与边框，想铺满请选真全屏并把尺寸设成 0 × 0')
+      }
+      this.displaySaving = true
+      saveCloudDisplay(this.displayClientId, this.displayForm).then(res => {
+        this.$modal.msgSuccess((res && res.msg) || '已保存（下次会话生效）')
+        this.displayVisible = false
+      }).catch(() => {}).finally(() => {
+        this.displaySaving = false
+      })
+    },
+    resetDisplay() {
+      if (!this.displayClientId) return
+      this.$confirm('删除这台云机的单独配置，回落到全局默认？', '提示', { type: 'warning' }).then(() => {
+        this.displaySaving = true
+        resetCloudDisplay(this.displayClientId).then(res => {
+          this.$modal.msgSuccess((res && res.msg) || '已回落到全局默认')
+          this.displayVisible = false
+        }).catch(() => {}).finally(() => {
+          this.displaySaving = false
+        })
+      }).catch(() => {})
     },
     openPush(row) {
       this.pushTarget = row

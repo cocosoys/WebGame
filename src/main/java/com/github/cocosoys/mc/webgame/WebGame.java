@@ -7,9 +7,11 @@ import com.github.cocosoys.mc.webgame.data.WebGameDataStore;
 import com.github.cocosoys.mc.webgame.spring.impl.WebGameClientServiceImpl;
 import com.github.cocosoys.mc.webgame.spring.impl.ClientPackageServiceImpl;
 import com.github.cocosoys.mc.webgame.spring.impl.CloudClientServiceImpl;
+import com.github.cocosoys.mc.webgame.spring.impl.CloudDisplayServiceImpl;
 import com.github.cocosoys.mc.webgame.spring.service.WebGameClientService;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import com.github.cocosoys.mc.webgame.spring.service.ClientPackageService;
+import com.github.cocosoys.mc.webgame.spring.service.CloudDisplayService;
 import com.github.cocosoys.mc.webgame.shttp.WebGameClientPages;
 import com.github.cocosoys.mc.webgame.shttp.CloudClientPages;
 import com.github.cocosoys.mc.webgame.shttp.GameHubPages;
@@ -66,6 +68,9 @@ public final class WebGame extends JavaPlugin implements Listener {
 
     /** 统一客户端制品库（Eagler 包 + 云游戏包）。 */
     private ClientPackageService clientPackageService;
+
+    /** 云游戏显示参数（cloud-display.yml：全局默认 + 每台云机覆盖）。 */
+    private CloudDisplayService cloudDisplayService;
 
     /** 云游戏客户端页面热登记器（/cloud/ 选择页 + /cloud/&lt;id&gt;/）。 */
     private CloudClientPages cloudClientPages;
@@ -128,6 +133,8 @@ public final class WebGame extends JavaPlugin implements Listener {
         try {
             clientPackageService = new ClientPackageServiceImpl(this);
             cloudClientService = new CloudClientServiceImpl(this, clientPackageService);
+            // 显示参数没有依赖，单独初始化；读失败只会退化成出厂默认，不阻断启服
+            cloudDisplayService = new CloudDisplayServiceImpl(this);
         } catch (Throwable t) {
             getLogger().severe("WebGame 客户端制品库初始化失败：");
             t.printStackTrace();
@@ -445,6 +452,10 @@ public final class WebGame extends JavaPlugin implements Listener {
 
     public ClientPackageService getClientPackageService() {
         return clientPackageService;
+    }
+
+    public CloudDisplayService getCloudDisplayService() {
+        return cloudDisplayService;
     }
 
     /** 兼容旧调用名。 */

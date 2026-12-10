@@ -212,6 +212,24 @@ export function refreshCloudClientProgress(id) {
   return request({ url: '/erp/cloud-clients/progress-refresh', method: 'post', params: { id } })
 }
 
+/* ================= 云游戏显示参数（全局默认 + 单机覆盖） ================= */
+
+export function listCloudDisplay() {
+  return request({ url: '/erp/cloud-display/list', method: 'get' })
+}
+
+export function resolveCloudDisplay(clientId) {
+  return request({ url: '/erp/cloud-display/resolve', method: 'get', params: { clientId } })
+}
+
+export function saveCloudDisplay(clientId, payload) {
+  return request({ url: '/erp/cloud-display/save', method: 'post', params: { clientId }, data: payload })
+}
+
+export function resetCloudDisplay(clientId) {
+  return request({ url: '/erp/cloud-display/reset', method: 'post', params: { clientId } })
+}
+
 // ===== 云游戏客户端包制品库（旧端点兼容） =====
 
 export function listCloudPackages() {

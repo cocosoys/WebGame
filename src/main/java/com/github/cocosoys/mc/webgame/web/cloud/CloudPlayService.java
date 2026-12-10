@@ -55,6 +55,17 @@ public final class CloudPlayService {
     private static final Pattern ERROR_RE = Pattern.compile("\"error\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern SESSION_RE = Pattern.compile("\"session\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern PLAYER_RE_JSON = Pattern.compile("\"player\"\\s*:\\s*\"([^\"]*)\"");
+    /**
+     * 云机自述「正在重启」：由 cloud-stream 的 {@code runtime/restarting.txt} 派生，
+     * agent 在 {@code /session/status} 里原样透传（字段名 camelCase）。
+     */
+    private static final Pattern RESTARTING_RE = Pattern.compile("\"restarting\"\\s*:\\s*(true|false)");
+    private static final Pattern RESTARTING_SINCE_RE = Pattern.compile("\"restartingSince\"\\s*:\\s*(\\d+)");
+    /**
+     * 「正在重启」标记的最长有效期（秒），与 cloud-stream 的 {@code RESTARTING_TTL_SECS}
+     * 保持一致。旗子立在一次失败的重启上时，过了这个时间就不再相信它。
+     */
+    private static final long RESTART_MARKER_MAX_SECONDS = 600;
 
     private static final long AGENT_TIMEOUT_MS = 20_000L;
     private static final long STATUS_MIN_INTERVAL_MS = 2_000L;
@@ -342,7 +353,8 @@ public final class CloudPlayService {
                 }
             }
             String body = new com.github.cocosoys.mc.webgame.cloud.dto.SessionPrepareRequest(
-                    sessionId, name, wantVersion, pkgUrl, pkgSha, pkgTarget).toJson();
+                    sessionId, name, wantVersion, pkgUrl, pkgSha, pkgTarget,
+                    joinTarget(), displayJson(c.getId())).toJson();
             String resp = transport.prepare(s.control, key, body, 120_000);
             if (!ok(resp)) {
                 slots.remove(c.getId(), sessionId);
@@ -363,6 +375,9 @@ public final class CloudPlayService {
             }
             s.state = Session.STATE_RUNNING;
             s.gameState = "running";
+            // 刚发出 game/start 就按"在跑"记一次：否则第一批 refresh 拿到的 stopped
+            // （进程还没起来）会落进重启宽限之外，被当成玩家退出。
+            s.lastGameUpAt = System.currentTimeMillis();
             // prepare 返回 = 工作区已分配、game/start 已发出；下一步等进程真的起来
             s.stage = Session.STAGE_JVM;
             s.lastPollAt = System.currentTimeMillis();
@@ -460,6 +475,46 @@ public final class CloudPlayService {
         }
         startAsyncUpdate(c, pkg.getId(), want, url, pkg.getSha256(), pkg.getTargetDir());
         return "updating";
+    }
+
+    /** 客户端真实版本的缓存：clientId → {version, atMillis}。ERP 列表会周期性刷新。 */
+    private final java.util.Map<String, String[]> clientVersionCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 云机<b>实际</b>装着的客户端版本，给 ERP 列表的"版本一致性"列用。
+     *
+     * <p>为什么要缓存 120 秒：这个值只能问云机（{@code /client/verify}），而 ERP
+     * 的云客户端列表是轮询刷新的 —— 每行每次刷新都打一次 agent，机器一多就是
+     * 一串 8 秒超时的探测，列表也会被拖慢。120 秒对"版本一致性"这个用途足够。</p>
+     *
+     * <p>返回空串表示"没探到"，<b>不是</b>"版本不对"。调用方必须把两者分开：
+     * 云机离线时判成"版本不一致"会制造假告警（这正是本次修的那条）。</p>
+     */
+    public String clientVersionOf(CloudClient c, String expected) {
+        if (c == null || c.getId() == null || c.getId().isEmpty()) {
+            return "";
+        }
+        String id = c.getId();
+        long now = System.currentTimeMillis();
+        String[] hit = clientVersionCache.get(id);
+        if (hit != null) {
+            long age = now - Long.parseLong(hit[1]);
+            if (age >= 0 && age < 120_000L) {
+                return hit[0];
+            }
+        }
+        String raw = verifyClientState(c, expected == null ? "" : expected, "");
+        // verifyClientState 在 sha 为空时只回版本号；带 "|" 的分支留给别的调用点。
+        String v = raw == null ? "" : raw.split("\\|")[0];
+        clientVersionCache.put(id, new String[]{v, Long.toString(now)});
+        return v;
+    }
+
+    /** 更新/绑定等动作改动了云机上的客户端，缓存要立刻作废，否则列表还显示旧版本。 */
+    public void invalidateClientVersion(String clientId) {
+        if (clientId != null) {
+            clientVersionCache.remove(clientId);
+        }
     }
 
     /** 读代理的本地版本 + sha；请求失败返回 null（与"版本是空串"区分开）。 */
@@ -676,6 +731,8 @@ public final class CloudPlayService {
         }
         updatingClients.remove(clientId);
         updateErrors.remove(clientId);
+        // 客户端刚换了版本，列表里的"版本一致性"缓存立刻作废，否则 120 秒内还显示旧的。
+        clientVersionCache.remove(clientId);
         // 直链首次下载成功：把云机算出来的 sha256 回填到制品，之后就有了"digest"
         String packageId = progressPackages.remove(clientId);
         if (sha != null && !sha.trim().isEmpty() && packageId != null && !packageId.isEmpty()) {
@@ -836,6 +893,9 @@ public final class CloudPlayService {
         data.put("joined", s.joined);
         data.put("joinIp", s.joinIp);
         data.put("joinBrand", s.joinBrand);
+        // 首连失败自动重试的次数：>0 且 joined=false 时，页面要重新盖上遮罩显示"正在重试"。
+        // 只下发次数，不下发时刻 —— 页面不需要知道"什么时候重试的"，只需要知道"正在重试"。
+        data.put("joinRetry", s.joinRetry);
         // 用户 IP（浏览器源地址），与会话监控同一口径
         data.put("ownerIp", s.getOwnerIp());
         data.put("minHoldSeconds", minHoldSeconds());
@@ -1254,7 +1314,60 @@ public final class CloudPlayService {
             refresh(s, false);
             // 游戏已退出：立刻清工作区并释放槽位，页面随后跳回选择页
             if ("stopped".equals(s.gameState)) {
+                // ① 明确标记优先：云机自己说「我在重启」（restart() 先立旗、start 成功后撤旗）。
+                //    这时候不用猜 —— 猜的那条（②）在重启慢于宽限期时就会误判。
+                if (s.restarting && s.restartingSince > 0
+                        && now / 1000 - s.restartingSince < RESTART_MARKER_MAX_SECONDS) {
+                    if (!s.restartMarkerLogged) {
+                        s.restartMarkerLogged = true;
+                        LOG.info("会话 " + s.sessionId + " 云机报告正在重启（标记 "
+                                + (now / 1000 - s.restartingSince) + " 秒前落下），会话保持");
+                    }
+                    continue;
+                }
+                // ② 例外兜底：主动重启窗口。画质切档 / 下发更新都是"先停几十秒再起"，
+                // 见 restartGraceSeconds()。宽限期从"最后一次看到在跑"起算，
+                // 用于标记没写成功 / 旧版本 agent 没透传时的兼容。
+                long graceMs = restartGraceSeconds() * 1000L;
+                if (s.lastGameUpAt > 0 && now - s.lastGameUpAt < graceMs) {
+                    if (!s.restartGraceLogged) {
+                        s.restartGraceLogged = true;
+                        LOG.info("会话 " + s.sessionId + " 游戏已停，按客户端重启宽限 "
+                                + restartGraceSeconds() + " 秒处理（画质切档/重启）");
+                    }
+                    continue;
+                }
                 finish(s, "game-stopped");
+                continue;
+            }
+            if (gameUp(s.gameState)) {
+                s.restartGraceLogged = false;
+                s.restartMarkerLogged = false;
+            }
+            // 首连失败自动重试（每个会话一次）：进服后不到 join-retry-short-seconds 秒就掉线，
+            // 是「客户端第一次进世界超时」的典型形态（1.20.1 冷世界加载超出客户端 30 秒硬超时，
+            // 进程还活着、遮罩已经揭开，玩家只看到 Timed out）。此时重启一次客户端几乎必然成功。
+            //
+            // 只在掉线后 20 秒内判一次：leftAt 是会被后续逻辑复用的旧值，不做这个时间窗，
+            // 玩家正常玩完退出（在服时间通常远超阈值）或长时间挂机后掉线都会被误判。
+            // 这是全部 stage 逻辑里唯一允许「回退」的地方 —— 页面要靠它重新盖上遮罩显示重试。
+            if (joinRetryEnabled() && !s.restored && s.joined && s.joinRetry < 1 && s.leftAt > 0
+                    && now - s.leftAt < 20_000L
+                    && s.leftAt - s.joinedAt < joinRetryShortSeconds() * 1000L) {
+                s.joinRetry++;
+                s.joinRetryAt = now;
+                boolean sent = restartForJoinRetry(s);
+                LOG.warning("会话 " + s.sessionId + " 玩家进服后 " + ((s.leftAt - s.joinedAt) / 1000)
+                        + " 秒即掉线（判定为首连进世界超时），自动重启客户端重试一次："
+                        + (sent ? "指令已发送" : "指令发送失败，仍尝试重连"));
+                s.joined = false;
+                s.joinedAt = 0;
+                s.leftAt = 0;
+                s.screenAt = 0;
+                s.stage = Session.STAGE_JVM;
+                // 重新给启动兜底计时：否则重试还没走完就被 startup-timeout 判死
+                s.armAt = now;
+                s.lastGameUpAt = now;
                 continue;
             }
             // 启动兜底：进程起来后 startup-timeout 秒还没看到「可信进服」，就别再占着机器
@@ -1389,6 +1502,16 @@ public final class CloudPlayService {
                 + "）来源 " + ip + " 品牌 " + (brand.isEmpty() ? "未知" : brand)
                 + " → " + (fromCloud ? "云游戏客户端" : "非云机来源（回环/玩家本机），不判进服"));
         if (!fromCloud) {
+            return;
+        }
+        // 掉线后自己连回来了：清掉"离开"标记，否则它会被首连失败重试逻辑当成
+        // "进服不久就掉线"再重启一次客户端（玩家会莫名其妙被踢一次）。
+        if (s.joined && s.leftAt > 0 && s.joinName.equals(playerName)
+                && com.github.cocosoys.mc.webgame.cloud.NetAddress.sameHost(s.joinIp, ip)) {
+            s.leftAt = 0;
+            s.joinRetryAt = 0;
+            LOG.info("[进服审计] 玩家 " + playerName + " 掉线后重新进服（会话 " + s.sessionId
+                    + "），清除离开标记");
             return;
         }
         markJoined(s, playerName, ip, brand, "事件");
@@ -1762,6 +1885,25 @@ public final class CloudPlayService {
             if (st != null && !st.isEmpty()) {
                 s.gameState = st;
             }
+            // 云机自述「正在重启」：agent 从 cloud-stream 的 game.restarting 透传过来。
+            // 这一位只影响「怎么解读 stopped」，不放宽心跳 —— 浏览器真关了还是要收尾。
+            s.restarting = "true".equals(group(RESTARTING_RE, resp));
+            if (s.restarting) {
+                String since = group(RESTARTING_SINCE_RE, resp);
+                if (since != null && !since.isEmpty()) {
+                    try {
+                        s.restartingSince = Long.parseLong(since);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                // 标记落下但没有时刻（旧 agent）：从"第一次看到"起算，仍然有上限。
+                if (s.restartingSince <= 0) {
+                    s.restartingSince = now / 1000;
+                }
+            }
+            if (gameUp(s.gameState)) {
+                s.lastGameUpAt = now;
+            }
             // 进程起来（starting/running）只说明「JVM 起来了」，不代表玩家进了服务器。
             // 阶段 3（join）必须由 PlayerJoinEvent 的 IP 判定推进，这里最多推进到 jvm。
             if (gameUp(s.gameState) && Session.STAGE_WORKSPACE.equals(s.stage)) {
@@ -1846,6 +1988,54 @@ public final class CloudPlayService {
         return com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint.control(c.getIp(), port);
     }
 
+    /**
+     * 首连重试：直接让 cloud-stream 重启这台云机上的游戏进程（不复用
+     * {@link #restartGame(String)}，那条是<b>管理员动作</b>，会被"云机占用中/仍有未结束会话"
+     * 拦下来——而这里正在会话里，注定通不过）。
+     */
+    private boolean restartForJoinRetry(Session s) {
+        CloudClient c = findClient(s.clientId);
+        if (c == null) {
+            return false;
+        }
+        try {
+            CloudControlClient.Result r = CloudControlClient.restart(
+                    c, trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            if (!r.ok) {
+                LOG.warning("会话 " + s.sessionId + " 首连重试重启失败：" + r.error);
+            }
+            return r.ok;
+        } catch (Throwable t) {
+            LOG.log(Level.WARNING, "会话 " + s.sessionId + " 首连重试重启异常：" + t.getMessage());
+            return false;
+        }
+    }
+
+    /** 首连失败自动重试开关：{@code cloud.reveal.join-retry-enabled}，默认开。 */
+    public boolean joinRetryEnabled() {
+        try {
+            return plugin.getConfig().getBoolean("cloud.reveal.join-retry-enabled", true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /**
+     * 「进服后多久内掉线算首连失败」（秒）：{@code cloud.reveal.join-retry-short-seconds}，默认 60。
+     *
+     * <p>取值依据：真机观测到的失败形态是进服 29 秒后被服务端记 {@code Disconnected}
+     * （客户端 30 秒硬超时）。正常游玩显然远长于 60 秒；阈值给到 60 秒既覆盖
+     * 慢加载机器，又不会把"进去转一圈就退"的玩家误判成连接失败。</p>
+     */
+    public int joinRetryShortSeconds() {
+        int v = 60;
+        try {
+            v = plugin.getConfig().getInt("cloud.reveal.join-retry-short-seconds", 60);
+        } catch (Throwable ignored) {
+        }
+        return v < 15 ? 15 : (v > 300 ? 300 : v);
+    }
+
     // ===== 配置（改 config.yml 即生效，不需要重启） =====
 
     public boolean heartbeatEnabled() {
@@ -1854,6 +2044,23 @@ public final class CloudPlayService {
         } catch (Throwable t) {
             return true;
         }
+    }
+
+    /**
+     * 「客户端主动重启」宽限（秒）：{@code cloud.restart-grace-seconds}，默认 120。
+     *
+     * <p>画质切档、下发更新后的重启，都会让云机上的客户端"先停再起"，中间几十秒
+     * {@code gameState} 是 {@code stopped}。监控循环原来见到 stopped 就
+     * {@code finish("game-stopped")}，会话和记录一起收掉，玩家页面直接掉回登录——
+     * 表现成"点一下画质就掉线"。这里给的宽限期只管"怎么解读 stopped"，不放宽心跳。</p>
+     */
+    public int restartGraceSeconds() {
+        int v = 120;
+        try {
+            v = plugin.getConfig().getInt("cloud.restart-grace-seconds", 120);
+        } catch (Throwable ignored) {
+        }
+        return v < 20 ? 20 : (v > 600 ? 600 : v);
     }
 
     /** 页面心跳间隔（秒）：下发给包装页 JS。 */
@@ -1950,6 +2157,54 @@ public final class CloudPlayService {
     /** 会话专属随机段（直播前缀里的一段，猜测成本从"知道有会话"变成"知道这一次的 20 位随机值"）。 */
     private static String randomSeg() {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+    }
+
+    /**
+     * 下发给云机的进服目标 {@code host:port}（玩家该连哪台游戏服）。
+     *
+     * <p>不取云机本机配置里的上报地址：云机可能被多台游戏服共用、也可能绑定在 A 服却由
+     * B 服发起会话 —— 曾因此在 1.20.1 的会话里把客户端指去连 1.12.2 的 25574，客户端
+     * 直接 Disconnected。真正权威的值是"发起这次会话的游戏服自己的对外地址"。</p>
+     *
+     * <p>scheme 与 MC 协议无关（MC 走明文 TCP），这里只取 host:port；读不到就返回空串，
+     * 云机侧会退回 {@code mc_report_url} 的老行为。</p>
+     */
+    private String joinTarget() {
+        try {
+            WebGameConfig cfg = plugin.getWebGameConfig();
+            if (cfg == null) {
+                return "";
+            }
+            java.net.URI uri = java.net.URI.create(cfg.getPublicOrigin(plugin.getServer().getPort()));
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) {
+                return "";
+            }
+            int port = uri.getPort() > 0 ? uri.getPort() : (uri.getScheme().startsWith("https") ? 443 : 80);
+            return host + ":" + port;
+        } catch (Throwable t) {
+            plugin.getLogger().warning("计算进服目标失败（云机将退回配置里的上报地址）：" + t);
+            return "";
+        }
+    }
+
+    /**
+     * 显示参数片段：全局默认 + 这台云机的单独覆盖，读出来拼成扁平 JSON 键。
+     *
+     * <p>之所以由平台下发而不是让云机自己读 stream-config.toml：显示形态是业务决定
+     * （这一组玩家要不要真全屏、任务栏藏不藏），换机换服都不该去那台机器上改配置。
+     * 每次 prepare 都下发一遍，因此 ERP 改完在“下一次会话”就生效，且一定在游戏启动
+     * 前落地 —— MC 只在启动时读 options.txt，跑到一半改会被退出时的内存状态盖回去。</p>
+     */
+    private String displayJson(String clientId) {
+        try {
+            com.github.cocosoys.mc.webgame.spring.service.CloudDisplayService svc =
+                    plugin.getCloudDisplayService();
+            return svc == null ? "" : svc.prepareJson(clientId);
+        } catch (Throwable t) {
+            plugin.getLogger().warning("读取云游戏显示参数失败（云机将沿用配置）：" + t);
+            return "";
+        }
     }
 
     /**
@@ -2100,10 +2355,44 @@ public final class CloudPlayService {
         private String ownerIp = "";
         /** 第一次观察到游戏进程起来的时刻：启动兜底从这里开始计时。 */
         private long armAt;
+        /**
+         * 最近一次看到游戏进程在跑的时刻。
+         *
+         * <p>给"主动重启"用：画质切档会把客户端 stop 再 start，中间的 stopped
+         * 不该被当成"玩家退出了"。宽限期从这里起算（见 {@code restartGraceSeconds()}）。
+         */
+        private long lastGameUpAt;
+        /** 本轮重启宽限只打过一行日志：监控循环每秒一轮，否则日志会刷屏。 */
+        private boolean restartGraceLogged;
+        /**
+         * 云机自述「正在重启」（cloud-stream 的 {@code game.restarting}）。
+         *
+         * <p>与 {@link #lastGameUpAt} 的关系：后者是"猜"（多久没看到在跑），
+         * 前者是"知道"（云机 restart 前落标记、start 成功后撤）。两者并存是为了
+         * 兼容旧 agent（不报这个字段时退回按时间宽限）。</p>
+         */
+        private boolean restarting;
+        /** 重启标记落盘时刻（unix 秒）；0 = 未知，按"第一次看到"起算。 */
+        private long restartingSince;
+        /** 本轮「明确重启」只打过一行日志。 */
+        private boolean restartMarkerLogged;
         /** 页面回执「画面已载入」的时刻。 */
         private long screenAt;
         /** 玩家离开服务器的时刻（只做审计，会话收尾仍看进程状态）。 */
         private long leftAt;
+        /**
+         * 「首连失败自动重试」已用次数（0 = 没重试过，上限 1）。
+         *
+         * <p>为什么需要它：1.20.1 客户端第一次进服时，冷世界加载可能超过客户端自己的
+         * 30 秒硬超时（客户端日志停在 {@code Connecting to ...}，服务端 29 秒后看到
+         * {@code Disconnected}），而此时<b>进程还活着</b>（{@code gameState=running}），
+         * 页面遮罩也已经按进服揭开了 —— 玩家看到的是一个 "Failed to connect / Timed out"。
+         * 让客户端重连一次几乎必然成功，所以服务端在这里自动重启一次进程，
+         * 而不是把"刷新页面"交给玩家。</p>
+         */
+        private int joinRetry;
+        /** 重试发起时刻；0 = 没重试过。页面据此显示"正在重试"。 */
+        private long joinRetryAt;
 
         public boolean isJoined() {
             return joined;
