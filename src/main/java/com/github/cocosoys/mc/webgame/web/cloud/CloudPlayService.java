@@ -1184,10 +1184,130 @@ public final class CloudPlayService {
         }
     }
 
+    /**
+     * 读这台云机的**生效配置**：{@code GET /api/v1/control/ops/config}。
+     *
+     * <p>正文原样回给前端，不在这里解析。那份 JSON 有 24 个键（name/brief/value/raw/
+     * source/tier/writable + groups），解析一遍就是在 Java 里把同一份契约实现第二次，
+     * 而前端本来就要 {@code JSON.parse} 它来画表。这里只做一件 Java 该做的事：
+     * 把"能不能连上、口令对不对"讲清楚。</p>
+     *
+     * <p>不占 adminOp 锁：读配置不改任何东西，也不碰会话；把只读操作排进管理队列只会
+     * 让"重启游戏"和"看一眼配置"互相等待。</p>
+     */
+    public AjaxResult machineConfig(String clientId) {
+        String id = clientId == null ? "" : clientId.trim();
+        if (id.isEmpty()) {
+            return AjaxResult.error("缺少云机 ID");
+        }
+        CloudClient c = findClient(id);
+        if (c == null) {
+            return AjaxResult.error("客户端不存在: " + id);
+        }
+        if (c.getIp() == null || c.getIp().trim().isEmpty() || c.getPort() <= 0) {
+            return AjaxResult.error("该云机未上报有效地址，无法读取配置");
+        }
+        CloudControlClient.Result r = CloudControlClient.fetch(c, "ops/config",
+                trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+        if (!r.ok) {
+            return AjaxResult.error("读取云机配置失败：" + r.error);
+        }
+        return AjaxResult.success("ok", r.body);
+    }
+
+    /**
+     * 改这台云机上的一个配置键：{@code POST /api/v1/control/ops/config/set}。
+     *
+     * <p>分级由云机决定，不由这里决定：{@code restart} 档接受并标"重启后生效"，
+     * {@code bootstrap}（目录/证书）与 {@code derived}（绑定时派生）会被云机拒绝并
+     * 带原因回来。这里若自己再判一遍，两处规则迟早不一致 —— 谁拥有那份文件，
+     * 谁才有资格说"能不能改"。</p>
+     */
+    public AjaxResult setMachineConfig(String clientId, String key, String value) {
+        String id = clientId == null ? "" : clientId.trim();
+        if (id.isEmpty()) {
+            return AjaxResult.error("缺少云机 ID");
+        }
+        String name = key == null ? "" : key.trim();
+        // 键名唯一允许的形态：它会被拼进 JSON 与日志，是这条链路上唯一的外部输入。
+        if (!name.matches("[a-z0-9_]{1,40}")) {
+            return AjaxResult.error("配置键名不合法: " + name);
+        }
+        if (value == null) {
+            return AjaxResult.error("缺少配置值");
+        }
+        if (!acquireAdminOp(id)) {
+            return AjaxResult.error("该云机已有管理操作在进行，请稍后重试");
+        }
+        try {
+            CloudClient c = findClient(id);
+            if (c == null) {
+                return AjaxResult.error("客户端不存在: " + id);
+            }
+            if (c.getIp() == null || c.getIp().trim().isEmpty() || c.getPort() <= 0) {
+                return AjaxResult.error("该云机未上报有效地址，无法写配置");
+            }
+            String body = "{\"key\":\"" + name + "\",\"value\":\"" + jsonEscape(value) + "\"}";
+            CloudControlClient.Result r = CloudControlClient.control(c, "ops/config/set", body,
+                    trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            if (!r.ok) {
+                return AjaxResult.error("保存失败：" + r.error);
+            }
+            // 云机的回包已经是人话（"值没有变化，未写盘" / restart_required），
+            // 这里只说结论与后果，不重复整份 JSON。
+            boolean changed = r.body.contains("\"changed\":true");
+            boolean restart = r.body.contains("\"restart_required\":true");
+            String message;
+            if (!changed) {
+                message = "值没有变化，未写盘";
+            } else if (restart) {
+                message = "已保存 " + name + " = " + value + "；重启云机服务（或下次重启）后生效";
+            } else {
+                message = "已保存 " + name + " = " + value;
+            }
+            return AjaxResult.success(message, null);
+        } catch (Throwable t) {
+            return AjaxResult.error("保存失败：" + t.getMessage());
+        } finally {
+            releaseAdminOp(id);
+        }
+    }
+
+    /** JSON 字符串转义（这里只需要处理双引号、反斜杠与控制字符）。 */
+    private static String jsonEscape(String raw) {
+        StringBuilder sb = new StringBuilder(raw.length() + 8);
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            switch (ch) {
+                case '"':
+                    sb.append("\\\"");
+                    break;
+                case '\\':
+                    sb.append("\\\\");
+                    break;
+                case '\n':
+                    sb.append("\\n");
+                    break;
+                case '\r':
+                    sb.append("\\r");
+                    break;
+                case '\t':
+                    sb.append("\\t");
+                    break;
+                default:
+                    if (ch < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) ch));
+                    } else {
+                        sb.append(ch);
+                    }
+            }
+        }
+        return sb.toString();
+    }
+
     private boolean acquireAdminOp(String clientId) {
         return adminOps.add(clientId);
     }
-
     private void releaseAdminOp(String clientId) {
         adminOps.remove(clientId);
     }

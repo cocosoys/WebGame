@@ -60,11 +60,24 @@ public final class CloudControlClient {
         public final boolean ok;
         public final int httpStatus;
         public final String error;
+        /**
+         * 原始响应正文。
+         *
+         * <p>以前这里只有 ok/error，因为控制指令的正文没什么可看的（{@code {"ok":true}}）。
+         * 读配置是这棵树里第一个"正文才是结果"的调用：{@code ops/config} 返回 24 个键
+         * 的生效值，吞掉正文就等于没做这个接口。调用方自己决定要不要解析。</p>
+         */
+        public final String body;
 
         Result(boolean ok, int httpStatus, String error) {
+            this(ok, httpStatus, error, "");
+        }
+
+        Result(boolean ok, int httpStatus, String error, String body) {
             this.ok = ok;
             this.httpStatus = httpStatus;
             this.error = error == null ? "" : error;
+            this.body = body == null ? "" : body;
         }
     }
 
@@ -109,6 +122,66 @@ public final class CloudControlClient {
     public static Result control(String base, String action, String json, String key,
                                  boolean trustAll,
                                  String trustStorePath, String trustStorePassword, String trustStoreType) {
+        return exchange("POST", base, action, json, key, trustAll,
+                trustStorePath, trustStorePassword, trustStoreType);
+    }
+
+    /**
+     * 对一台已登记的云机发控制指令（地址与口令都从记录里取）。
+     *
+     * <p>存在的理由只有一个：把"怎么拼 base、口令从哪来"留在这一层。让每个调用方
+     * 各自拼一遍 {@code https://ip:port}，迟早出现一处忘了 isTls、一处忘了 bracket。</p>
+     */
+    public static Result control(CloudClient c, String action, String json,
+                                 boolean trustAll,
+                                 String trustStorePath, String trustStorePassword, String trustStoreType) {
+        String base = baseOf(c);
+        if (base == null) {
+            return new Result(false, 0, baseError(c));
+        }
+        String key = c.getCloudKey() == null ? "" : c.getCloudKey();
+        return control(base, action, json, key, trustAll,
+                trustStorePath, trustStorePassword, trustStoreType);
+    }
+
+    /**
+     * 读一条**只读**控制端点：{@code GET <base>/api/v1/control/<action>}。
+     *
+     * <p>为什么是 GET 而不是照样 POST：cloud-stream 侧把 {@code ops/config} 与
+     * {@code ops/upgrade} 定义成幂等读（其余 Control 动作仍是 POST-only），会用
+     * {@code GET} 去探测是运维的本能；这里跟着对面那条线走，不自己发明一套。</p>
+     */
+    public static Result fetch(CloudClient c, String action, boolean trustAll,
+                               String trustStorePath, String trustStorePassword, String trustStoreType) {
+        String base = baseOf(c);
+        if (base == null) {
+            return new Result(false, 0, baseError(c));
+        }
+        String key = c.getCloudKey() == null ? "" : c.getCloudKey();
+        return exchange("GET", base, action, "", key, trustAll,
+                trustStorePath, trustStorePassword, trustStoreType);
+    }
+
+    /** {@code http(s)://host:port}，配置不全时返回 null（原因见 {@link #baseError}）。 */
+    private static String baseOf(CloudClient c) {
+        if (c == null) {
+            return null;
+        }
+        String ip = c.getIp() == null ? "" : c.getIp().trim();
+        int port = c.getPort();
+        if (ip.isEmpty() || port <= 0 || port > 65535) {
+            return null;
+        }
+        return (c.isTls() ? "https://" : "http://") + bracket(ip) + ":" + port;
+    }
+
+    private static String baseError(CloudClient c) {
+        return c == null ? "云机记录为空" : "云机未配置有效 ip/port";
+    }
+
+    private static Result exchange(String method, String base, String action, String json, String key,
+                                   boolean trustAll,
+                                   String trustStorePath, String trustStorePassword, String trustStoreType) {
         if (base == null || base.trim().isEmpty()) {
             return new Result(false, 0, "地址为空");
         }
@@ -134,36 +207,42 @@ public final class CloudControlClient {
                     // 不覆盖主机名校验：证书 SAN 必须匹配云机地址。
                 }
             }
-            conn.setRequestMethod("POST");
+            boolean get = "GET".equals(method);
+            conn.setRequestMethod(get ? "GET" : "POST");
             conn.setConnectTimeout(5_000);
             conn.setReadTimeout(TIMEOUT_MS);
             conn.setInstanceFollowRedirects(false);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             if (key != null && !key.trim().isEmpty()) {
                 conn.setRequestProperty("Authorization", "Bearer " + key.trim());
                 conn.setRequestProperty("X-Cloud-Key", key.trim());
             }
-            byte[] bytes = (json == null || json.isEmpty() ? "{}" : json)
-                    .getBytes(StandardCharsets.UTF_8);
-            conn.setRequestProperty("Content-Length", String.valueOf(bytes.length));
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(bytes);
+            // GET 不能带输出流：`setDoOutput(true)` 会把方法悄悄改回 POST，
+            // 而对面那条线是"GET 只读、POST 才写"。这是一个很容易只在真机上
+            // 才暴露的坑（本地看着成功，实际动词已经变了）。
+            if (!get) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                byte[] bytes = (json == null || json.isEmpty() ? "{}" : json)
+                        .getBytes(StandardCharsets.UTF_8);
+                conn.setRequestProperty("Content-Length", String.valueOf(bytes.length));
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bytes);
+                }
             }
             int code = conn.getResponseCode();
             String body = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
             if (code < 200 || code >= 300) {
-                return new Result(false, code, "HTTP " + code + (body.isEmpty() ? "" : "：" + body));
+                return new Result(false, code, "HTTP " + code + (body.isEmpty() ? "" : "：" + body), body);
             }
             String err = group(ERROR_RE, body);
             String okFlag = group(OK_RE, body);
             if ("false".equals(okFlag)) {
-                return new Result(false, code, err.isEmpty() ? "控制端返回 ok=false" : err);
+                return new Result(false, code, err.isEmpty() ? "控制端返回 ok=false" : err, body);
             }
             if (!err.isEmpty()) {
-                return new Result(false, code, err);
+                return new Result(false, code, err, body);
             }
-            return new Result(true, code, "");
+            return new Result(true, code, "", body);
         } catch (Throwable t) {
             String msg = t.getClass().getSimpleName();
             if (t.getMessage() != null && !t.getMessage().isEmpty()) {

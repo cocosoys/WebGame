@@ -225,6 +225,12 @@
               <el-button
                 type="text"
                 size="mini"
+                :disabled="!scope.row.address"
+                @click="handleMore('config', scope.row)"
+              >机器参数</el-button>
+              <el-button
+                type="text"
+                size="mini"
                 :disabled="!scope.row.busy && !scope.row.endUnconfirmed"
                 @click="handleMore('forceEnd', scope.row)"
               >强制结束</el-button>
@@ -472,6 +478,86 @@
         <el-button type="primary" size="small" :loading="displaySaving" @click="saveDisplay">保存</el-button>
       </span>
     </el-dialog>
+
+    <el-dialog
+      :title="'机器参数 · ' + machineConfigClientName"
+      :visible.sync="machineConfigVisible"
+      width="900px"
+      :close-on-click-modal="false"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="这里读写的是云机上的 stream-config.toml。可写项保存后需重启云机服务（或下次启动）才生效；「布局」类（dist / 证书 / 游戏根）与「派生」类（mc_report_url）由云机判定不可写，原因写在每行说明里。"
+      />
+      <div class="mc-bar">
+        <span class="mc-source">配置文件：{{ machineConfigSource || '（云机未上报）' }}</span>
+        <el-tag v-if="machineConfigRestart" type="warning" size="mini">有参数待重启生效</el-tag>
+        <el-button size="mini" style="float: right" :loading="machineConfigLoading" @click="loadMachineConfig">重新读取</el-button>
+      </div>
+      <el-table
+        v-loading="machineConfigLoading"
+        :data="machineConfigRows"
+        size="mini"
+        border
+        max-height="470"
+        style="margin-top: 8px"
+      >
+        <el-table-column label="参数" width="160">
+          <template slot-scope="scope">
+            <span class="mc-mono">{{ scope.row.name }}</span>
+            <el-tag v-if="scope.row.tier === 'bootstrap'" type="info" size="mini" style="margin-left: 4px">布局</el-tag>
+            <el-tag v-else-if="scope.row.tier === 'derived'" type="info" size="mini" style="margin-left: 4px">派生</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="当前生效值" width="150">
+          <template slot-scope="scope">
+            <span class="mc-mono">{{ scope.row.shown }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="来源" width="72">
+          <template slot-scope="scope">
+            <el-tag :type="scope.row.source === 'file' ? 'success' : 'info'" size="mini">
+              {{ scope.row.source === 'file' ? '文件' : '默认' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="新值" width="190">
+          <template slot-scope="scope">
+            <el-input
+              v-if="scope.row.editable"
+              v-model="scope.row.edit"
+              size="mini"
+              :placeholder="scope.row.shown"
+            />
+            <span v-else class="form-hint">不可写</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="说明" min-width="230">
+          <template slot-scope="scope">
+            <div class="mc-brief">{{ scope.row.brief }}</div>
+            <div v-if="scope.row.reason" class="form-hint">{{ scope.row.reason }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="70" align="center">
+          <template slot-scope="scope">
+            <el-button
+              v-if="scope.row.editable"
+              type="text"
+              size="mini"
+              :disabled="scope.row.edit === scope.row.origin"
+              :loading="machineConfigSavingKey === scope.row.name"
+              @click="saveMachineKey(scope.row)"
+            >保存</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <span slot="footer">
+        <el-button size="small" @click="machineConfigVisible = false">关闭</el-button>
+      </span>
+    </el-dialog>
   </div>
 </template>
 
@@ -500,7 +586,9 @@ import {
   listCloudDisplay,
   resolveCloudDisplay,
   saveCloudDisplay,
-  resetCloudDisplay
+  resetCloudDisplay,
+  getCloudMachineConfig,
+  setCloudMachineConfig
 } from '@/api/erp'
 import Sortable from 'sortablejs'
 
@@ -560,7 +648,16 @@ export default {
       displaySaving: false,
       displayClientId: '',
       displayClientName: '',
-      displayForm: emptyDisplayForm()
+      displayForm: emptyDisplayForm(),
+      /** 云机运行参数（stream-config.toml）：读的是云机生效视图，写只写单键。 */
+      machineConfigVisible: false,
+      machineConfigLoading: false,
+      machineConfigSavingKey: '',
+      machineConfigClientId: '',
+      machineConfigClientName: '',
+      machineConfigSource: '',
+      machineConfigRestart: false,
+      machineConfigRows: []
     }
   },
   computed: {
@@ -998,6 +1095,7 @@ export default {
         case 'default': this.handleSetDefault(row); break
         case 'key': this.handleUpdateKey(row); break
         case 'display': this.openDisplay(row); break
+        case 'config': this.openMachineConfig(row); break
         case 'forceEnd': this.handleForceEnd(row); break
         case 'restart': this.handleRestart(row); break
         case 'openPage': this.openPage(row); break
@@ -1073,6 +1171,94 @@ export default {
           this.displaySaving = false
         })
       }).catch(() => {})
+    },
+    /**
+     * 打开「机器参数」：直接读云机上的 stream-config.toml。
+     *
+     * 与「显示参数」的分界要说清：显示参数是**游戏内**的（窗口形态、points、guiScale），
+     * 由 ERP 存一份、会话前下发给云机；机器参数是**云机进程**自己的（端口、帧率、
+     * 编码器、目录），只存在云机那台机器的文件里。以前改它必须 ssh 上去编辑 toml，
+     * 这条入口就是为把这一步去掉。
+     */
+    openMachineConfig(row) {
+      this.machineConfigClientId = row ? String(row.id) : ''
+      this.machineConfigClientName = row ? (row.name || row.id) : ''
+      this.machineConfigRows = []
+      this.machineConfigSource = ''
+      this.machineConfigRestart = false
+      this.machineConfigVisible = true
+      this.loadMachineConfig()
+    },
+    loadMachineConfig() {
+      if (!this.machineConfigClientId) return
+      this.machineConfigLoading = true
+      getCloudMachineConfig(this.machineConfigClientId).then(res => {
+        // 后端原样透传云机 JSON（Java 侧没有 JSON 库，这里 parse 一次就够）。
+        let parsed = null
+        try {
+          parsed = JSON.parse((res && res.data) || '')
+        } catch (e) {
+          parsed = null
+        }
+        if (!parsed || !parsed.config) {
+          this.$message.error('云机返回的配置无法解析')
+          return
+        }
+        const cfg = parsed.config
+        this.machineConfigSource = cfg.source || ''
+        this.machineConfigRestart = cfg.restart_required === true
+        this.machineConfigRows = (cfg.keys || []).map(k => {
+          const writable = k.writable !== false
+          const origin = k.raw === null || k.raw === undefined ? '' : String(k.raw)
+          // 密钥类云机标了 writable=true（它确实是 restart 档），但读回来的 raw 是 "***"。
+          // 一旦让它进输入框，管理员点保存就会把字面量 *** 写进口令位、当场把云机锁死 ——
+          // 所以这里必须把 secret 从"可编辑"里摘出去，密钥只走「密钥」入口。
+          const editable = writable && k.secret !== true
+          return {
+            name: k.name,
+            brief: k.brief || '',
+            shown: k.value === null || k.value === undefined ? '' : String(k.value),
+            source: k.source,
+            tier: k.tier,
+            writable,
+            editable,
+            // 不可写的原因由这里给：云机只说"能不能写"，不说"为什么"，而管理员需要后者。
+            reason: editable ? '' : this.machineConfigReason(k),
+            origin,
+            edit: origin
+          }
+        })
+      }).catch(() => {}).finally(() => {
+        this.machineConfigLoading = false
+      })
+    },
+    machineConfigReason(k) {
+      if (k.secret) {
+        return '密钥类不在页面改：用「密钥」入口，那里会同时更新绑定台账。（读接口只回占位符，不回明文）'
+      }
+      if (k.tier === 'bootstrap') {
+        return '改这一项要动云机安装布局（目录 / 证书位置），HTTP 改配置会被云机拒绝，只能在云机侧迁移。'
+      }
+      if (k.tier === 'derived') {
+        return '这一项在绑定时由服务端派生写入，手改会被下一次绑定覆盖。'
+      }
+      return '云机标记为不可写。'
+    },
+    /**
+     * 保存一个键。
+     *
+     * 保存完重新读一遍：值、来源（文件/默认）、restart_required 都在云机那边算，
+     * 前端自己把它们改掉就变成第二份真相了。
+     */
+    saveMachineKey(row) {
+      if (!row || !row.editable) return
+      this.machineConfigSavingKey = row.name
+      setCloudMachineConfig(this.machineConfigClientId, row.name, row.edit).then(res => {
+        this.$modal.msgSuccess((res && res.msg) || '已保存')
+        this.loadMachineConfig()
+      }).catch(() => {}).finally(() => {
+        this.machineConfigSavingKey = ''
+      })
     },
     openPush(row) {
       this.pushTarget = row
@@ -1384,6 +1570,25 @@ export default {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+}
+.mc-bar {
+  font-size: 12px;
+  color: #909399;
+  line-height: 28px;
+  overflow: hidden;
+}
+.mc-source {
+  margin-right: 8px;
+  word-break: break-all;
+}
+.mc-mono {
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+}
+.mc-brief {
+  font-size: 12px;
+  color: #606266;
+  line-height: 18px;
 }
 .more-actions .el-button {
   margin: 0;

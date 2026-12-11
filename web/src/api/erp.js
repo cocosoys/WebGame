@@ -230,6 +230,17 @@ export function resetCloudDisplay(clientId) {
   return request({ url: '/erp/cloud-display/reset', method: 'post', params: { clientId } })
 }
 
+/* ================= 云机运行参数（cloud-stream stream-config.toml） ================= */
+
+// 返回体里的 data 是云机原样的 JSON 字符串（24 个键的分级描述），调用方自行 JSON.parse。
+export function getCloudMachineConfig(clientId) {
+  return request({ url: '/erp/cloud-clients/config', method: 'get', params: { id: clientId } })
+}
+
+export function setCloudMachineConfig(clientId, key, value) {
+  return request({ url: '/erp/cloud-clients/config/set', method: 'post', params: { id: clientId, key, value } })
+}
+
 // ===== 云游戏客户端包制品库（旧端点兼容） =====
 
 export function listCloudPackages() {

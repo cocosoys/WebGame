@@ -182,4 +182,33 @@ public class WebGameCloudClientController {
         }
         return playService.pullProgress(id);
     }
+
+    /**
+     * 读某台云机 cloud-stream 的生效配置（{@code stream-config.toml} 的 24 个键）。
+     *
+     * <p>这一条把"改云机参数要 ssh 上去编辑 toml"这件事从运维流程里摘掉。
+     * 正文是云机原样的 JSON（前端直接 parse 画表），所以不再包一层 map。</p>
+     */
+    @ApiName("读取云机运行参数")
+    @ApiPermission("webgame.erp.cloudclients.list")
+    @GetMapping("/config")
+    public AjaxResult config(@RequestParam(name = "id", required = true) String id) {
+        if (playService == null) {
+            return AjaxResult.error("云游戏会话服务未就绪");
+        }
+        return playService.machineConfig(id);
+    }
+
+    /** 改某台云机的一个参数；能否改、改完是否要重启，由云机自己判定后回话。 */
+    @ApiName("保存云机运行参数")
+    @ApiPermission("webgame.erp.cloudclients.edit")
+    @PostMapping("/config/set")
+    public AjaxResult configSet(@RequestParam(name = "id", required = true) String id,
+                                @RequestParam(name = "key", required = true) String key,
+                                @RequestParam(name = "value", required = false, defaultValue = "") String value) {
+        if (playService == null) {
+            return AjaxResult.error("云游戏会话服务未就绪");
+        }
+        return playService.setMachineConfig(id, key, value);
+    }
 }
