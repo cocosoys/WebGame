@@ -36,7 +36,7 @@ public class WebGameStatusServiceImpl implements WebGameStatusService {
             vo.setServerPort(serverPort);
             applyPublicAddress(vo, cfg, serverPort);
             vo.setPageUrl(cfg.getPublicPageUrl(serverPort));
-            vo.setOnlinePlayers(Bukkit.getOnlinePlayers().size());
+            vo.setOnlinePlayers(com.github.cocosoys.mc.webgame.util.OnlinePlayers.get().size());
 
             if (gateway != null) {
                 vo.setWsPath(gateway.getWsPath());

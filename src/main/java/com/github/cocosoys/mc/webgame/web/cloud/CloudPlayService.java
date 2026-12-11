@@ -1594,7 +1594,8 @@ public final class CloudPlayService {
      * <p>规则与事件路径完全一致：只有来源等于该会话云机 IP 才算数，回环永远不算。</p>
      */
     private void scanJoins() {
-        for (Player p : Bukkit.getOnlinePlayers()) {
+        // 1.6.4 的 getOnlinePlayers() 返回 Player[]，直接调用会 NoSuchMethodError，走适配层
+        for (Player p : com.github.cocosoys.mc.webgame.util.OnlinePlayers.get()) {
             String ip = com.github.cocosoys.mc.webgame.cloud.NetAddress.normalizeIp(
                     p.getAddress() == null || p.getAddress().getAddress() == null
                     ? "" : p.getAddress().getAddress().getHostAddress());

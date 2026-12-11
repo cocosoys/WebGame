@@ -301,7 +301,7 @@ public final class WsFrameHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     // 同名冲突：服务器已有同名在线玩家则拒绝，避免 craftbukkit 踢掉先登录者
                     try {
                         boolean nameOnline = false;
-                        for (org.bukkit.entity.Player p : org.bukkit.Bukkit.getOnlinePlayers()) {
+                        for (org.bukkit.entity.Player p : com.github.cocosoys.mc.webgame.util.OnlinePlayers.get()) {
                             if (p.getName().equalsIgnoreCase(username)) {
                                 nameOnline = true;
                                 break;
