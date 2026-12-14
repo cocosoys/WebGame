@@ -8,7 +8,6 @@ import com.github.cocosoys.mc.webgame.WebGame;
 import com.github.cocosoys.mc.webgame.config.WebGameConfig;
 import com.github.cocosoys.mc.webgame.spring.entity.CloudClient;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
-import com.github.cocosoys.mc.webgame.web.ws.CloudLiveRoute;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -417,20 +416,6 @@ public final class CloudClientPages {
         if (a == null || !relayEnabled()) {
             return false;
         }
-        // 网关侧的 WS 隧道目标解析：只放行"该客户端此刻确有这条 seg 的活会话"，
-        // 目标地址从 CloudClient.path 现取（不写死 IP/端口，换设备无需改代码）。
-        CloudLiveRoute.setLocator((id, sessionSeg) -> {
-            com.github.cocosoys.mc.webgame.web.cloud.CloudPlayService ps = playService;
-            if (ps == null) {
-                return null;
-            }
-            String actual = ps.liveSegOf(id);
-            if (actual == null || !actual.equals(sessionSeg)) {
-                return null;
-            }
-            CloudClient target = clientOf(id);
-            return target == null ? null : target.getPath();
-        });
         CloudClient c = clientOf(clientId);
         if (c == null || !CloudClient.isUrl(c.getPath())) {
             return false;

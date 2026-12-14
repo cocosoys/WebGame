@@ -1057,24 +1057,6 @@ public final class CloudPlayService {
         return false;
     }
 
-    /**
-     * 该云机当前活会话的直播随机段（{@code /cloud/<id>/live/<seg>/} 里的 seg）。
-     * <p>供 WS 隧道做准入校验：没有活会话、或段对不上，就不放行直播连接——
-     * 效果与 SOYS upstream 前缀"只在会话存在期间注册"一致，不额外开口子。</p>
-     */
-    public String liveSegOf(String clientId) {
-        if (clientId == null) {
-            return null;
-        }
-        for (Session s : sessions.values()) {
-            if (clientId.equals(s.clientId) && !Session.STATE_ENDED.equals(s.state)
-                    && s.liveSeg != null && !s.liveSeg.isEmpty()) {
-                return s.liveSeg;
-            }
-        }
-        return null;
-    }
-
     /** 该云机是否有"上一轮结束没被远端确认"的残留（删除/重启必须先清掉）。 */
     public boolean hasUnconfirmedEnd(String clientId) {
         return clientId != null && unconfirmedEnds.containsKey(clientId);
