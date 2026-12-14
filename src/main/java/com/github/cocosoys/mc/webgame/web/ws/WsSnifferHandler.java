@@ -146,6 +146,24 @@ public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
                 referer = value;
             }
         }
+        // 云游戏直播前缀先裁决：SOYS 的 upstream 转播是 HTTP 代理，不认 WS 升级，
+        // 这里必须由 WebGame 自己把字节流隧道到云机，否则玩家"进得去游戏、看不到画面"。
+        if (isGet && upgradeWs && path != null) {
+            String[] live = CloudLiveRoute.parse(path);
+            if (live != null) {
+                String base = CloudLiveRoute.baseOf(live[0], live[1]);
+                if (base != null) {
+                    if (takeOverLive(ctx, base, live[2])) {
+                        return;
+                    }
+                } else {
+                    warnOnce("live-refuse:" + live[0], Level.WARNING,
+                            "云直播 WS 被拒（无进行中的会话或段不匹配）：client=" + live[0]
+                                    + " path=" + path + " -> 交给下游按普通 HTTP 处理");
+                }
+            }
+        }
+
         String wsPath = gateway.getWsPath();
         boolean pathMatch = path != null && (path.equals(wsPath) || path.startsWith(wsPath + "/"));
         if (!isGet || !upgradeWs || path == null) {
@@ -269,6 +287,71 @@ public final class WsSnifferHandler extends ChannelInboundHandlerAdapter {
         buffer = null;
         ctx.fireChannelRead(replay);
         ctx.pipeline().remove(this);
+    }
+
+    /**
+     * 接管云直播 WS：把请求行改写成上游路径后，整条连接隧道到云机 stream-server。
+     *
+     * @param base         上游基地址（http(s)://host:port）
+     * @param upstreamPath 去掉本地前缀后的上游路径（含 query）
+     * @return true 表示已接管
+     */
+    private boolean takeOverLive(ChannelHandlerContext ctx, String base, String upstreamPath) {
+        java.net.URI uri;
+        try {
+            uri = new java.net.URI(base);
+        } catch (Throwable t) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        boolean tls = !"http".equalsIgnoreCase(uri.getScheme());
+        int port = uri.getPort() > 0 ? uri.getPort() : (tls ? 443 : 80);
+
+        byte[] raw = new byte[buffer.readableBytes()];
+        buffer.getBytes(buffer.readerIndex(), raw);
+        byte[] rewritten = rewriteRequestLine(raw, upstreamPath);
+        if (rewritten == null) {
+            return false;
+        }
+        decided = true;
+        LOG.log(Level.INFO, "云直播 WS 接管：" + host + ":" + port + upstreamPath
+                + (tls ? "（TLS，内网自签按放宽校验）" : ""));
+        ctx.pipeline().addAfter(ctx.name(), "webgame-cloud-live",
+                new CloudLiveTunnelHandler(host, port, tls, rewritten));
+        ReferenceCountUtil.safeRelease(buffer);
+        buffer = null;
+        ctx.pipeline().remove(this);
+        return true;
+    }
+
+    /** 把请求行里的 target 换成上游路径，其余头部与 body 原样保留。 */
+    private static byte[] rewriteRequestLine(byte[] raw, String upstreamPath) {
+        int lineEnd = -1;
+        for (int i = 0; i + 1 < raw.length; i++) {
+            if (raw[i] == '\r' && raw[i + 1] == '\n') {
+                lineEnd = i;
+                break;
+            }
+        }
+        if (lineEnd <= 0) {
+            return null;
+        }
+        String first = new String(raw, 0, lineEnd, StandardCharsets.US_ASCII);
+        int sp1 = first.indexOf(' ');
+        if (sp1 <= 0) {
+            return null;
+        }
+        int sp2 = first.indexOf(' ', sp1 + 1);
+        String method = first.substring(0, sp1);
+        String version = sp2 > 0 ? first.substring(sp2 + 1) : "HTTP/1.1";
+        byte[] head = (method + " " + upstreamPath + " " + version + "\r\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] out = new byte[head.length + raw.length - lineEnd - 2];
+        System.arraycopy(head, 0, out, 0, head.length);
+        System.arraycopy(raw, lineEnd + 2, out, head.length, raw.length - lineEnd - 2);
+        return out;
     }
 
     /**
