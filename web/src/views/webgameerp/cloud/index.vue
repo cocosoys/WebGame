@@ -49,7 +49,7 @@
         </span>
       </el-col>
       <el-col :span="24" style="margin-top: 8px">
-        <span class="entry-hint">管理范围：</span>
+        <span class="entry-hint">标签：</span>
         <el-select
           v-model="scope"
           size="mini"
@@ -65,7 +65,7 @@
           />
         </el-select>
         <span class="entry-hint" style="margin-left: 8px">
-          scope 只用于过滤列表，不代表权限边界；换机请先删除旧记录，等云机重新上报生成新 ID。
+          标签只用于列表分类，不参与调度，也不代表权限边界；换机请先删除旧记录，等云机重新上报生成新 ID。
         </span>
       </el-col>
     </el-row>
@@ -85,10 +85,10 @@
         </template>
       </el-table-column>
       <el-table-column label="名称" align="center" prop="name" min-width="150" show-overflow-tooltip />
-      <el-table-column label="管理范围" align="center" width="120">
+      <el-table-column label="标签" align="center" width="120">
         <template slot-scope="scope">
           <el-tag v-if="scope.row.adminScope" size="mini" type="success">{{ scope.row.adminScope }}</el-tag>
-          <el-tag v-else size="mini" type="info">未分配</el-tag>
+          <el-tag v-else size="mini" type="info">无</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="运行状态" align="center" width="130">
@@ -255,92 +255,80 @@
       width="680px"
       :close-on-click-modal="false"
     >
-      <el-steps :active="editStep" finish-status="success" simple style="margin-bottom: 18px">
-        <el-step title="连接" />
-        <el-step title="客户端包" />
-        <el-step title="入口与保存" />
-      </el-steps>
-      <el-form ref="editForm" :model="editForm" label-width="90px" size="small">
-        <div v-show="editStep === 0">
-          <el-form-item label="名称">
-            <el-input v-model="editForm.name" maxlength="64" placeholder="展示名称" />
-          </el-form-item>
-          <el-form-item label="设备地址" required>
-            <div class="address-row">
-              <el-input v-model="editForm.ip" placeholder="设备 IP 或主机名" />
-              <el-input-number v-model="editForm.port" :min="1" :max="65535" controls-position="right" />
-              <el-switch v-model="editForm.tls" active-text="HTTPS" />
-            </div>
-            <div class="form-hint">
-              入口地址由 IP、端口与 HTTPS 开关自动拼出，不再单独落盘。
-            </div>
-          </el-form-item>
-        </div>
-        <div v-show="editStep === 1">
-          <el-form-item label="客户端包" required>
-            <el-select
-              v-model="editForm.packageId"
-              filterable
-              placeholder="选择启用的云游戏客户端包"
-              style="width: 100%"
-            >
-              <el-option
-                v-for="pkg in cloudPackages"
-                :key="pkg.id"
-                :label="pushPackageLabel(pkg)"
-                :value="pkg.id"
-                :disabled="!pkg.enabled"
-              />
-            </el-select>
-            <div v-if="cloudPackages.length === 0" class="form-hint">
-              没有可用的云游戏包，请先到
-              <router-link to="/webgameerp/client-center/packages">客户端管理</router-link>
-              上传并启用。
-            </div>
-            <div v-else class="form-hint">
-              绑定后玩家进入时按版本自动比对；首次接入仍需云机上已安装会话代理。未绑定包不会自动更新客户端。
-            </div>
-            <div v-if="editPackage" class="push-detail" style="margin-top: 8px">
-              <div>版本：{{ editPackage.version || '未填写' }}</div>
-              <div>解包目录：{{ editPackage.targetDir || editPackage.displayPath || '—' }}</div>
-              <div>文件大小：{{ formatSize(editPackage.size) }}</div>
-              <div>SHA-256：{{ editPackage.sha256 || '—' }}</div>
-            </div>
-          </el-form-item>
-        </div>
-        <div v-show="editStep === 2">
-          <el-form-item label="别名">
-            <el-input
-              v-model="editForm.aliasesText"
-              maxlength="200"
-              placeholder="如 测试服务器, test（逗号分隔；ASCII 不区分大小写）"
+      <el-form ref="editForm" :model="editForm" label-width="110px" size="small">
+        <el-form-item label="名称">
+          <el-input v-model="editForm.name" maxlength="64" placeholder="展示名称" />
+        </el-form-item>
+        <el-form-item label="设备地址" required>
+          <el-input
+            v-model="editForm.address"
+            placeholder="https://192.168.59.130:8080"
+            spellcheck="false"
+          />
+          <div class="form-hint">
+            写完整地址：协议 + 主机 + 端口，例如 https://192.168.59.130:8080。
+            保存时按原样拆成「协议 / 主机 / 端口」三列；缺协议、缺端口、结尾带斜杠或带路径都会直接报错，不做补全。
+          </div>
+        </el-form-item>
+        <el-form-item label="客户端包" required>
+          <el-select
+            v-model="editForm.packageId"
+            filterable
+            placeholder="选择启用的云游戏客户端包"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="pkg in cloudPackages"
+              :key="pkg.id"
+              :label="pushPackageLabel(pkg)"
+              :value="pkg.id"
+              :disabled="!pkg.enabled"
             />
-            <div class="form-hint">
-              每个别名就是一个短地址 /cloud/&lt;别名&gt;，玩家不用记 ID；全局唯一，不能与保留字冲突。
-            </div>
-          </el-form-item>
-          <el-form-item label="池">
-            <el-input v-model="editForm.pool" maxlength="24" placeholder="留空 = 不参与池匹配" />
-            <div class="form-hint">
-              同池的机器会共享入口 /cloud/pool/&lt;池名&gt;，玩家点进去自动挑一台空闲的。
-            </div>
-          </el-form-item>
-          <el-form-item label="管理范围">
-            <el-input v-model="editForm.adminScope" maxlength="24" placeholder="留空 = 未分配；仅用于 ERP 列表过滤" />
-            <div class="form-hint">
-              纯过滤字段，不是权限边界；ROOT 等管理员可切换任意范围查看。
-            </div>
-          </el-form-item>
-          <el-form-item label="启用">
-            <el-switch v-model="editForm.enabled" />
-          </el-form-item>
-        </div>
+          </el-select>
+          <div v-if="cloudPackages.length === 0" class="form-hint">
+            没有可用的云游戏包，请先到
+            <router-link to="/webgameerp/client-center/packages">客户端管理</router-link>
+            上传并启用。
+          </div>
+          <div v-else class="form-hint">
+            绑定后玩家进入时按版本自动比对；首次接入仍需云机上已安装会话代理。未绑定包不会自动更新客户端。
+          </div>
+          <div v-if="editPackage" class="push-detail" style="margin-top: 8px">
+            <div>版本：{{ editPackage.version || '未填写' }}</div>
+            <div>解包目录：{{ editPackage.targetDir || editPackage.displayPath || '—' }}</div>
+            <div>文件大小：{{ formatSize(editPackage.size) }}</div>
+            <div>SHA-256：{{ editPackage.sha256 || '—' }}</div>
+          </div>
+        </el-form-item>
+        <el-form-item label="别名">
+          <el-input
+            v-model="editForm.aliasesText"
+            maxlength="200"
+            placeholder="如 测试服务器, test（逗号分隔；ASCII 不区分大小写）"
+          />
+          <div class="form-hint">
+            每个别名就是一个短地址 /cloud/&lt;别名&gt;，玩家不用记 ID；全局唯一，不能与保留字冲突。
+          </div>
+        </el-form-item>
+        <el-form-item label="共享设备组名">
+          <el-input v-model="editForm.pool" maxlength="24" placeholder="留空 = 不加入共享设备组" />
+          <div class="form-hint">
+            同一组名的机器共用一个入口 /cloud/pool/&lt;组名&gt;，玩家点进去自动挑一台空闲的；与「标签」无关。
+          </div>
+        </el-form-item>
+        <el-form-item label="标签">
+          <el-input v-model="editForm.adminScope" maxlength="24" placeholder="留空 = 不打标签；仅用于 ERP 列表分类" />
+          <div class="form-hint">
+            纯分类用：ERP 列表按它过滤/分组，不参与调度，也不是权限边界。
+          </div>
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="editForm.enabled" />
+        </el-form-item>
       </el-form>
       <div slot="footer">
         <el-button size="small" @click="editVisible = false">取消</el-button>
-        <el-button v-if="editStep > 0" size="small" @click="prevEditStep">上一步</el-button>
-        <el-button v-if="editStep < 2" type="primary" size="small" @click="nextEditStep">下一步</el-button>
-        <el-button v-if="editStep === 2" type="primary" size="small" :loading="editSaving" @click="submitEdit">保存</el-button>
+        <el-button type="primary" size="small" :loading="editSaving" @click="submitEdit">保存</el-button>
       </div>
     </el-dialog>
 
@@ -592,12 +580,47 @@ import {
 } from '@/api/erp'
 import Sortable from 'sortablejs'
 
+/**
+ * 设备地址：管理员一次填完整串（协议 + 主机 + 端口），这里只负责**原样拆开**。
+ *
+ * 刻意不做任何补全：缺协议不猜 http、缺端口不猜 443/8080、结尾多一个斜杠也不替你吞掉 ——
+ * 地址写错时客户端一定连不上，而"猜一个看起来合理的值"会把错误推迟到下一层，
+ * 变成"保存成功、机器不在线"。宁可当场报错。
+ */
+const parseAddress = (raw) => {
+  const text = (raw || '').trim()
+  if (!text) {
+    return { error: '请填写设备地址，例如 https://192.168.59.130:8080' }
+  }
+  const m = /^(https?):\/\/(\[[0-9a-fA-F:.]+\]|[^/:?#\s]+):(\d{1,5})(.*)$/i.exec(text)
+  if (!m) {
+    return {
+      error: '地址要写成「协议://主机:端口」，例如 https://192.168.59.130:8080'
+    }
+  }
+  if (m[4]) {
+    return { error: '地址只写到端口，结尾不要再跟斜杠或路径' }
+  }
+  const tls = m[1].toLowerCase() === 'https'
+  const host = m[2]
+  const port = parseInt(m[3], 10)
+  if (port < 1 || port > 65535) {
+    return { error: '端口要在 1-65535 之间' }
+  }
+  return { ip: host, port, tls }
+}
+
+/** 反向拼回：编辑时把三列还原成管理员当初填的那一条地址。 */
+const formatAddress = (ip, port, tls) => {
+  if (!ip) return ''
+  const host = ip.includes(':') && !ip.startsWith('[') ? `[${ip}]` : ip
+  return `${tls ? 'https' : 'http'}://${host}:${port}`
+}
+
 const emptyEditForm = () => ({
   id: '',
   name: '',
-  ip: '',
-  port: 8080,
-  tls: false,
+  address: '',
   packageId: '',
   enabled: true,
   aliasesText: '',
@@ -634,7 +657,6 @@ export default {
       editVisible: false,
       editEditing: false,
       editSaving: false,
-      editStep: 0,
       editForm: emptyEditForm(),
       cloudPackages: [],
       pushVisible: false,
@@ -966,7 +988,6 @@ export default {
     openCreate() {
       this.editEditing = false
       this.editForm = emptyEditForm()
-      this.editStep = 0
       this.editVisible = true
       if (this.cloudPackages.length === 0) this.loadPackages()
     },
@@ -975,47 +996,20 @@ export default {
       this.editForm = {
         id: row.id,
         name: row.name,
-        ip: row.ip || '',
-        port: row.port || 8080,
-        tls: row.tls === true,
+        address: formatAddress(row.ip, row.port, row.tls === true),
         packageId: row.packageId || '',
         enabled: row.enabled,
         aliasesText: (row.aliases || []).join(', '),
         pool: row.pool || '',
         adminScope: row.adminScope || ''
       }
-      this.editStep = 0
       this.editVisible = true
       if (this.cloudPackages.length === 0) this.loadPackages()
     },
-    nextEditStep() {
-      if (this.editStep === 0) {
-        if (!(this.editForm.ip || '').trim()) {
-          this.$message.error('请填写设备 IP 或主机名')
-          return
-        }
-        if (!this.editForm.port || this.editForm.port <= 0 || this.editForm.port > 65535) {
-          this.$message.error('请填写 1-65535 的设备端口')
-          return
-        }
-      }
-      if (this.editStep === 1 && !this.editForm.packageId) {
-        this.$message.warning('请选择云游戏客户端包，否则新增设备不会自动比对/更新客户端')
-        return
-      }
-      this.editStep = Math.min(2, this.editStep + 1)
-    },
-    prevEditStep() {
-      this.editStep = Math.max(0, this.editStep - 1)
-    },
     async submitEdit() {
-      const ip = (this.editForm.ip || '').trim()
-      if (!ip) {
-        this.$message.error('请填写设备 IP 或主机名')
-        return
-      }
-      if (!this.editForm.port || this.editForm.port <= 0 || this.editForm.port > 65535) {
-        this.$message.error('请填写 1-65535 的设备端口')
+      const parsed = parseAddress(this.editForm.address)
+      if (parsed.error) {
+        this.$message.error(parsed.error)
         return
       }
       if (!this.editForm.packageId) {
@@ -1024,9 +1018,9 @@ export default {
       }
       const payload = {
         name: this.editForm.name,
-        ip,
-        port: this.editForm.port,
-        tls: this.editForm.tls === true,
+        ip: parsed.ip,
+        port: parsed.port,
+        tls: parsed.tls,
         packageId: this.editForm.packageId,
         enabled: this.editForm.enabled,
         aliases: (this.editForm.aliasesText || '')
@@ -1521,14 +1515,6 @@ export default {
   margin-top: 4px;
   font-size: 12px;
   color: #909399;
-}
-.address-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.address-row .el-input-number {
-  width: 140px;
 }
 .reason {
   display: inline-block;
