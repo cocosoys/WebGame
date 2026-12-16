@@ -6,6 +6,7 @@ import com.github.cocosoys.mc.webgame.WebGame;
 import com.github.cocosoys.mc.webgame.data.WebGameDataStore;
 import com.github.cocosoys.mc.webgame.spring.entity.CloudBinding;
 import com.github.cocosoys.mc.webgame.spring.service.CloudBindingService;
+import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import com.github.cocosoys.mc.webgame.web.cloud.CloudControlClient;
 
 import java.util.ArrayList;
@@ -129,6 +130,11 @@ public class CloudBindingServiceImpl implements CloudBindingService {
                 }
             }
 
+            // 绑定即回写：这台云机的共享密钥在设备记录上也要是同一把。
+            // 否则台账有口令、设备行 cloud_key 为空 → 探针 401 → ERP 显示"密钥不符"，
+            // 管理员得再手工贴一次口令（走 applyKey）。回写失败不影响台账本身。
+            syncKeyToDevice(address, token);
+
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("address", address);
             data.put("state", CloudBinding.STATE_BOUND);
@@ -140,6 +146,32 @@ public class CloudBindingServiceImpl implements CloudBindingService {
         } catch (Throwable t) {
             LOG.warning("绑定失败：" + t);
             return AjaxResult.error("绑定失败：" + t.getMessage());
+        }
+    }
+
+    /**
+     * 把刚登记的口令回写进设备记录的 {@code cloud_key}（按 host:port 精确匹配）。
+     *
+     * <p>台账是口令的唯一真源，设备记录只是探针的读取副本；两处不同步时 ERP 会把一台
+     * 已经连上的机器显示成"密钥不符"。匹配不上（设备还没录入 ERP）只记日志，不拦绑定。</p>
+     */
+    private void syncKeyToDevice(String address, String token) {
+        try {
+            CloudClientService clients = plugin.getCloudClientService();
+            if (clients == null) {
+                LOG.info("绑定口令暂未回写：云客户端服务尚未就绪（" + address + "）");
+                return;
+            }
+            String endpoint = endpointOf(address);
+            if (endpoint.isEmpty()) {
+                return;
+            }
+            int matched = clients.applyBindingToken(endpoint, token);
+            if (matched <= 0) {
+                LOG.info("绑定口令未回写：ERP 里还没有地址为 " + endpoint + " 的设备记录（台账已登记）");
+            }
+        } catch (Throwable t) {
+            LOG.warning("绑定口令回写设备记录失败（台账不受影响）：" + t);
         }
     }
 

@@ -792,6 +792,46 @@ public class CloudClientServiceImpl implements CloudClientService {
         return AjaxResult.success("密钥已更新并验证通过", findVo(id));
     }
 
+    /**
+     * 绑定台账落库后，把云机上报的同一把口令回写进设备记录的 {@code cloud_key}。
+     *
+     * <p>口令的真源只有一处——绑定台账（云机生成并经 {@code /cloud/bind} 回调写入）。
+     * 探针（心跳 / 手动刷新 / 会话下发）读的却是设备记录上的 {@code cloud_key}，
+     * 以前两处互不相通：台账有口令、设备行是空 → 探针 401 → ERP 显示"密钥不符"，
+     * 逼管理员再手工贴一次口令走 {@link #applyKey}。绑定成功即回写，这条手工步骤就没了。</p>
+     *
+     * <p>只按 host:port 精确匹配，不做模糊猜测；回写后立刻异步探测一次，状态随即刷新。</p>
+     *
+     * @param endpoint 归一化后的 host:port（与 {@code CloudClient#address()} 同形）
+     * @param token    云机生成的绑定口令
+     * @return 命中的设备条数（0 或 1；台账登记早于设备录入时为 0）
+     */
+    @Override
+    public int applyBindingToken(String endpoint, String token) {
+        String ep = endpoint == null ? "" : endpoint.trim();
+        String k = token == null ? "" : token.trim();
+        if (ep.isEmpty() || k.isEmpty()) {
+            return 0;
+        }
+        int matched = 0;
+        for (CloudClient c : clients.values()) {
+            if (!ep.equalsIgnoreCase(c.address())) {
+                continue;
+            }
+            matched++;
+            if (k.equals(c.getCloudKey())) {
+                // 口令已经一致（重复回调/幂等重绑），不必再落盘
+                continue;
+            }
+            c.setCloudKey(k);
+            dirty = true;
+            persistNow();
+            LOG.info("设备 " + c.getId() + "（" + c.getName() + "）的共享密钥已由绑定台账回写：" + ep);
+            submitProbe(c, true);
+        }
+        return matched;
+    }
+
     @Override
     public void startHeartbeat() {
         if (heartbeatTask != null) {
@@ -1040,7 +1080,10 @@ public class CloudClientServiceImpl implements CloudClientService {
                     applyResult(c, r);
                     dirty = true;
                     if (persistAfter) {
-                        persistIfDue(false);
+                        // 上报/绑定回调都是低频动作，探测完立刻落盘。
+                        // 以前走 persistIfDue(false) 会被 60s 节流挡住：内存里已是 online，
+                        // 磁盘上还停在 unauthorized，进程一重启就"回退"成密钥不符。
+                        persistNow();
                     }
                 } catch (Throwable t) {
                     LOG.log(Level.FINE, "上报后探测失败: " + t);
@@ -1219,20 +1262,23 @@ public class CloudClientServiceImpl implements CloudClientService {
     }
 
     /** 规范化 ERP 管理范围：空串=未分配；ASCII 小写；只保留 a-z/0-9/_.-；最长 24。 */
+    /**
+     * 标签归一化：只做首尾去空白与长度截断（24 个码点），**不筛字符、不改大小写**。
+     *
+     * <p>以前这里只放行 {@code [a-z0-9_.-]} 并悄悄丢掉其它字符 —— 管理员填「测试」
+     * 保存后会被洗成空串，列表仍显示「无」。按"管理员写什么就是什么"的约定，
+     * 中文、空格都原样保留；这个字段只用于 ERP 列表分类，不参与 URL 或调度，
+     * 没有理由限制字符集。</p>
+     */
     private static String normalizeScopeValue(String scope) {
-        String s = scope == null ? "" : scope.trim().toLowerCase(java.util.Locale.ROOT);
+        String s = scope == null ? "" : scope.trim();
         if (s.isEmpty()) {
             return "";
         }
-        StringBuilder out = new StringBuilder(s.length());
-        for (int i = 0; i < s.length() && out.length() < 24; i++) {
-            char ch = s.charAt(i);
-            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
-                    || ch == '_' || ch == '-' || ch == '.') {
-                out.append(ch);
-            }
+        if (s.codePointCount(0, s.length()) > 24) {
+            return s.substring(0, s.offsetByCodePoints(0, 24));
         }
-        return out.toString();
+        return s;
     }
 
     /** scope=all/空=全部；__unassigned__=未分配；其余规范化后精确匹配。 */

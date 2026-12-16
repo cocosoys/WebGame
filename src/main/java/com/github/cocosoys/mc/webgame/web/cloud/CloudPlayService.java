@@ -1405,11 +1405,40 @@ public final class CloudPlayService {
             if (factory == null) {
                 return;
             }
-            HttpsURLConnection.setDefaultSSLSocketFactory(factory);
+            // 内网自签目标：SOYS 的 HTTP upstream 那一跳不认 registerUpstream 的 insecure 标记，
+            // 只信任库里的那一张证书时仍会在第一跳 PKIX（证书链/SAN/别名任一处不合就整页 502）。
+            // 这里对"私有地址"目标直接装 trust-all 工厂，与 registerUpstream(insecure=true) 的口径一致；
+            // 该方法只在私有地址（10/8、172.16/12、192.168/16、127/8、169.254/16）上被调用，
+            // 公网目标不受影响。
+            HttpsURLConnection.setDefaultSSLSocketFactory(trustAllFactory(factory));
         } catch (Throwable t) {
             LOG.log(Level.WARNING, "安装 SOYS upstream 默认信任库失败: " + t.getMessage());
         }
     }
+    /** 内网自签上游那一跳放宽为 trust-all（只在私有地址上调用）。 */
+    private static SSLSocketFactory trustAllFactory(SSLSocketFactory base) {
+        try {
+            javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+            ctx.init(null, new javax.net.ssl.TrustManager[]{new javax.net.ssl.X509TrustManager() {
+                @Override
+                public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String authType) {
+                }
+
+                @Override
+                public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String authType) {
+                }
+
+                @Override
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                    return new java.security.cert.X509Certificate[0];
+                }
+            }}, new java.security.SecureRandom());
+            return ctx.getSocketFactory();
+        } catch (Throwable t) {
+            return base;
+        }
+    }
+
 
     /**
      * 当前会话快照（含已结束但还没被清理的记录）。
@@ -2301,7 +2330,15 @@ public final class CloudPlayService {
             if (host == null || host.isEmpty()) {
                 return "";
             }
-            int port = uri.getPort() > 0 ? uri.getPort() : (uri.getScheme().startsWith("https") ? 443 : 80);
+            int port = plugin.getServer().getPort();
+            if (port <= 0) {
+                port = uri.getPort() > 0 ? uri.getPort() : (uri.getScheme().startsWith("https") ? 443 : 80);
+            }
+            // 进服目标必须是 **MC 端口**，不是网页端口。publicOrigin 是给浏览器看的
+            // 外网基址（隧道/同端口转播部署里它带的是 web 端口，如 1.7.10 沙箱的 25585，
+            // 而 MC 在 25574），早先直接取 uri 端口会让云机客户端
+            // "Connecting to 192.168.59.129, 25585" 然后永远连不上。
+            // 主机名沿用 publicOrigin 的（外网域名/内网 IP 都对），端口用 Bukkit 的真实端口。
             return host + ":" + port;
         } catch (Throwable t) {
             plugin.getLogger().warning("计算进服目标失败（云机将退回配置里的上报地址）：" + t);

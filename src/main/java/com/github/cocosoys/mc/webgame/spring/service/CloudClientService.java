@@ -96,6 +96,15 @@ public interface CloudClientService extends com.github.cocosoys.mc.webgame.cloud
     /** 管理员手动写入/更正共享密钥并立即探测一次（成功才落库）。 */
     AjaxResult applyKey(String id, String key);
 
+    /**
+     * 绑定台账落库后把口令回写进匹配设备记录的 {@code cloud_key}，并立刻异步探测一次。
+     *
+     * @param endpoint 归一化后的 host:port（与设备记录的 ip:port 同形）
+     * @param token    云机生成、经绑定回调写入台账的口令
+     * @return 命中的设备条数（0 或 1）
+     */
+    int applyBindingToken(String endpoint, String token);
+
     /** 启动 90s 心跳调度（onEnable 调用；重复调用幂等）。 */
     void startHeartbeat();
 

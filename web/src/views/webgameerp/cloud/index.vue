@@ -677,7 +677,10 @@ export default {
       machineConfigClientName: '',
       machineConfigSource: '',
       machineConfigRestart: false,
-      machineConfigRows: []
+      machineConfigRows: [],
+      /** 绑定/下发后的短轮询定时器（见 startBindPoll / startUpdatePoll）。 */
+      bindPollTimer: null,
+      updatePollTimer: null
     }
   },
   computed: {
@@ -751,13 +754,25 @@ export default {
   },
   beforeDestroy() {
     this.destroySortable()
+    this.stopBindPoll()
+    this.stopUpdatePoll()
   },
   methods: {
-    getList() {
-      this.loading = true
-      this.loadScopes()
-      this.loadBindings()
-      listCloudClients(this.scope).then(res => {
+    /**
+     * 刷新设备列表。
+     *
+     * @param {{quiet?: boolean}} [opts] quiet=true 是后台轮询用的：不亮表格 loading 遮罩，
+     *        也不顺带重取标签/台账（轮询方自己决定要不要取），避免页面每 2 秒闪一次。
+     * @returns {Promise} 列表请求的 promise（轮询方靠它知道这一轮什么时候结束）。
+     */
+    getList(opts) {
+      const quiet = !!(opts && opts.quiet)
+      if (!quiet) {
+        this.loading = true
+        this.loadScopes()
+        this.loadBindings()
+      }
+      return listCloudClients(this.scope).then(res => {
         const data = res.data || {}
         this.destroySortable()
         this.rows = data.rows || []
@@ -765,7 +780,7 @@ export default {
         this.allowPlayerSelect = data.allowPlayerSelect !== false
         this.$nextTick(this.initSortable)
       }).finally(() => {
-        this.loading = false
+        if (!quiet) this.loading = false
       })
     },
     /**
@@ -775,12 +790,86 @@ export default {
      * 而不是整页空白 —— 台账文件刚升级上来时确实可能还不存在。
      */
     loadBindings() {
-      listCloudBindings().then(res => {
+      return listCloudBindings().then(res => {
         const data = res.data || {}
         this.bindings = data.rows || []
       }).catch(() => {
         this.bindings = []
       })
+    },
+    /**
+     * 绑定完成是异步的：点击/保存只是把认领请求送到云机，口令由云机回调回来才写台账，
+     * 实测快则 <1s、慢则 5~10s。以前这里只 setTimeout(loadBindings, 1500) 一次 ——
+     * 回调晚一步，页面就一直停在「未绑定」，只能手动刷新。改为短轮询：每 1.5s 查一次
+     * 台账和设备行，任意一处出现该端点即停并刷新，最多等 20 秒。
+     */
+    startBindPoll(address) {
+      this.stopBindPoll()
+      const ep = this.endpointOf(address)
+      if (!ep) return
+      const isBound = () =>
+        this.bindings.some(b => this.endpointOf(b.address) === ep) ||
+        this.rows.some(r => this.endpointOf(r.address) === ep &&
+          r.binding && r.binding.id !== undefined && r.binding.id !== null)
+      let left = 14
+      const tick = () => {
+        this.bindPollTimer = null
+        const again = () => {
+          left -= 1
+          if (left > 0) {
+            this.bindPollTimer = setTimeout(tick, 1500)
+          }
+        }
+        Promise.all([this.loadBindings(), this.getList({ quiet: true })]).then(() => {
+          if (isBound()) {
+            this.stopBindPoll()
+            this.$message.success('云机已确认绑定')
+            return
+          }
+          again()
+        }).catch(again)
+      }
+      this.bindPollTimer = setTimeout(tick, 800)
+    },
+    stopBindPoll() {
+      if (this.bindPollTimer) {
+        clearTimeout(this.bindPollTimer)
+        this.bindPollTimer = null
+      }
+    },
+    /**
+     * 下发进度轮询。
+     *
+     * 云机每 N 秒把进度推回服务端一次（N = cloud.update.progress-interval-seconds，默认 5），
+     * 列表里的 updatePhase/updateBytes/updatePercent 就是这份快照。以前 confirmPush 之后
+     * 只 setTimeout(getList, 3000) 一次：3 秒时多半还停在「云机已受理」，之后不会再自己变，
+     * 只能点「刷新进度」。这里改为每 2 秒安静刷一次列表，直到没有任何一行动在进行中
+     * （done / failed / idle 均为终态）或超过 30 分钟兜底。
+     */
+    startUpdatePoll() {
+      this.stopUpdatePoll()
+      const inflight = ['queued', 'accepted', 'downloading', 'verifying', 'extracting', 'swapping']
+      let left = 900
+      const tick = () => {
+        this.updatePollTimer = null
+        const again = () => {
+          left -= 1
+          if (left > 0) {
+            this.updatePollTimer = setTimeout(tick, 2000)
+          }
+        }
+        this.getList({ quiet: true }).then(() => {
+          const busy = this.rows.some(r => inflight.indexOf(r.updatePhase) >= 0)
+          if (busy) again()
+        }).catch(again)
+      }
+      this.updatePollTimer = setTimeout(tick, 1500)
+    },
+    stopUpdatePoll() {
+      if (this.updatePollTimer) {
+        clearTimeout(this.updatePollTimer)
+        this.updatePollTimer = null
+      }
     },
     /**
      * 与后端 `CloudBindingServiceImpl.normalizeAddress` 同口径：
@@ -861,7 +950,7 @@ export default {
       this.bindingBusyId = 'new-' + row.id
       requestCloudBinding(address).then(res => {
         this.$modal.msgSuccess(res.msg || '已发起绑定')
-        setTimeout(this.loadBindings, 1500)
+        this.startBindPoll(address)
       }).catch(err => {
         this.$message.warning(
           '绑定未完成：' + ((err && (err.msg || err.message)) || '云机未响应')
@@ -1051,7 +1140,7 @@ export default {
       }
       requestCloudBinding(address).then(res => {
         this.$message.success(res.msg || '已向云机发起绑定')
-        setTimeout(this.loadBindings, 1500)
+        this.startBindPoll(address)
       }).catch(err => {
         this.$message.warning(
           '设备已保存，但绑定未完成：' +
@@ -1226,7 +1315,7 @@ export default {
     },
     machineConfigReason(k) {
       if (k.secret) {
-        return '密钥类不在页面改：用「密钥」入口，那里会同时更新绑定台账。（读接口只回占位符，不回明文）'
+        return '密钥类不在页面改：用「密钥」入口（它把新口令写进这台设备的 cloud_key 并立刻重新探测；绑定台账里的口令由云机回调维护，不在那里改）。（读接口只回占位符，不回明文）'
       }
       if (k.tier === 'bootstrap') {
         return '改这一项要动云机安装布局（目录 / 证书位置），HTTP 改配置会被云机拒绝，只能在云机侧迁移。'
@@ -1272,7 +1361,8 @@ export default {
       pushCloudClientUpdate(this.pushTarget.id, this.pushPackageId).then(res => {
         this.$modal.msgSuccess(res.msg || '已开始下发')
         this.pushVisible = false
-        setTimeout(this.getList, 3000)
+        this.getList({ quiet: true })
+        this.startUpdatePoll()
       }).catch(() => {}).finally(() => {
         this.pushingId = ''
       })
@@ -1345,7 +1435,7 @@ export default {
     handleUpdateKey(row) {
       const target = row.address ? `${row.id}（${row.address}）` : `${row.id}（未上报地址）`
       this.$prompt(
-        `为设备 ${target} 输入共享密钥（X-Cloud-Key，即 stream-setting 中的“访问口令”）`,
+        `为设备 ${target} 输入访问口令（即 stream-setting 中的“访问口令”：探针与直播转发按 Authorization: Bearer 校验，云机 agent 按 X-Cloud-Key 校验）`,
         '更新共享密钥',
         {
           confirmButtonText: '验证并更新',
