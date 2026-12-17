@@ -14,7 +14,7 @@
     <properties>
         <java.version>1.8</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <soys.version>1.4.1</soys.version>
+        <soys.version>1.5.1</soys.version>
         <mcerp.version>1.0-SNAPSHOT</mcerp.version>
     </properties>
 

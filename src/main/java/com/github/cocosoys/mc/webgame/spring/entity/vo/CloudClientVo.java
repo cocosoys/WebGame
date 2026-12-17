@@ -89,7 +89,7 @@ public class CloudClientVo {
      * 让每一行都显示"版本不一致"，管理员看多了就不再看这一列。</p>
      */
     private String clientVersion = "";
-    /** 实际版本与期望版本是否一致（期望为空或实际未知时视为一致，不制造假告警）。 */
+    /** 实际版本与期望版本是否一致（期望为空时视为一致；期望非空但实际未知时为 false，不制造「已对齐」假象）。 */
     private boolean versionMatch = true;
     /** 该机器当前是否被会话占用。 */
     private boolean busy;

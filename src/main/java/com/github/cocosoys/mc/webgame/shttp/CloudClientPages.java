@@ -945,13 +945,10 @@ public final class CloudClientPages {
             return false;
         }
         try {
-            // 内网自签证书必须放宽校验，否则 TLS 握手直接失败；公网目标保持严格校验
+            // 内网自签证书必须放宽校验，否则 TLS 握手直接失败；公网目标保持严格校验。
+            // SOYSHTTPOverMC 1.5.1 起，HTTP 转发与 WS 隧道都按 UpstreamTarget.insecureTls
+            // 在单条连接上放宽校验（UpstreamTls），不再需要本插件改 JVM 默认 HTTPS 工厂。
             boolean insecure = isPrivateHost(base);
-            if (insecure && playService != null) {
-                // SOYS 的 HTTP upstream 直接用默认 HttpsURLConnection，必须先把同一份
-                // trust-cloud.jks 装成 JVM 默认工厂，否则第一跳就 PKIX。
-                playService.installDefaultHttpsTrust();
-            }
             a.registerUpstream(livePrefix, UpstreamTarget.of(base, insecure), tag);
             LOG.info("云客户端 " + id + " 已注册同端口转播前缀 " + livePrefix + " -> " + base
                     + (insecure ? "（内网自签，跳过证书校验）" : ""));
@@ -1552,7 +1549,7 @@ public final class CloudClientPages {
                 + "function tickReveal(){if(shown){return;}if(joined&&loaded&&Date.now()>=readyAt){reveal();return;}"
                 + "setTimeout(tickReveal,250);}\n"
                 + "v.addEventListener('load',function(){loaded=true;paintStage();"
-                + "mt.textContent='画面通道已连通，等待玩家进服…';st.textContent='玩家进入游戏后自动揭开画面';});\n"
+                + "mt.textContent='画面页已载入，等待玩家进服…';st.textContent='玩家进入游戏后自动揭开画面';});\n"
                 + "tickReveal();\n"
                 + "function onJoined(d){\n"
                 + "  if(joined){return;}\n"

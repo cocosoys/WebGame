@@ -737,7 +737,7 @@ export default {
     pushLargeHint() {
       const p = this.pushPackage
       if (!p) return ''
-      const to = this.pushPackageTargetPath()
+      const to = this.pushPackageTargetPath
       const dir = (p.targetDir || '').trim()
       const where = to
         ? '云机上的 ' + to

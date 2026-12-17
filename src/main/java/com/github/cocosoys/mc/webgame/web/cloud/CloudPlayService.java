@@ -7,13 +7,9 @@ import com.github.cocosoys.mc.webgame.spring.entity.CloudClient;
 import com.github.cocosoys.mc.webgame.spring.entity.ClientPackage;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import com.github.cocosoys.mc.webgame.spring.service.ClientPackageService;
-import com.github.cocosoys.mc.webgame.spring.support.CloudTrustStore;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
-
-import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLSocketFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -291,12 +287,8 @@ public final class CloudPlayService {
         if (c.getIp().isEmpty() || c.getPort() <= 0) {
             return AjaxResult.error("该客户端尚未上报设备地址");
         }
-        // 直播同端口转播走 JVM 默认 HttpsURLConnection，必须先把设备自己的证书写进
-        // 独立 truststore；否则第一跳就是 PKIX 502。这里在起会话前做，失败直接报可读原因。
-        String trustError = ensureLiveTrust(c);
-        if (!trustError.isEmpty()) {
-            return AjaxResult.error(trustError);
-        }
+        // 直播同端口转播的 TLS：SOYSHTTPOverMC 1.5.1 起按 UpstreamTarget.insecureTls
+        // 在单条上游连接上放宽校验（仅内网自签目标），这里不再需要预写 truststore 或改 JVM 默认工厂。
 
         String busySession = slots.get(c.getId());
         if (busySession != null) {
@@ -1355,90 +1347,6 @@ public final class CloudPlayService {
             return "JKS";
         }
     }
-
-    /**
-     * 把当前设备上报的证书幂等写入独立 truststore。
-     *
-     * <p>只处理 HTTPS 且配置了 truststore 的设备；PEM 为空时保持旧行为（人工预置的
-     * JKS 仍可用），不阻断老设备。写入成功后立刻重装默认工厂，保证紧接着的
-     * {@code openLive()} 能用上新证书。</p>
-     */
-    private String ensureLiveTrust(CloudClient c) {
-        if (c == null || !c.isTls()) {
-            return "";
-        }
-        String store = trustStorePath();
-        if (store.isEmpty()) {
-            return "";
-        }
-        String pem = c.getTlsCertPem();
-        if (pem.isEmpty()) {
-            return "";
-        }
-        try {
-            boolean changed = CloudTrustStore.ensureCertificate(
-                    store, trustStorePassword(), trustStoreType(),
-                    "cloud" + c.getId(), pem, c.getTlsCertSha256());
-            if (changed) {
-                installDefaultHttpsTrust();
-                LOG.info("直播信任库已同步设备 " + c.getId() + " 的证书，准备开闸 " + c.getIp());
-            }
-            return "";
-        } catch (Throwable t) {
-            LOG.log(Level.WARNING, "设备 " + c.getId() + " 证书写入直播信任库失败", t);
-            return "云机证书写入直播信任库失败：" + t.getMessage();
-        }
-    }
-
-    /**
-     * 把独立云机信任库安装为 JVM 默认 HTTPS 工厂。
-     *
-     * <p>SOYS 的 HTTP upstream 不走本插件的探针/控制客户端，而是直接
-     * {@code new URL(...).openConnection()}；不给它默认工厂，就会在转播第一跳
-     * 报 {@code PKIX path building failed}。这里只在注册内网自签上游前安装，
-     * 公开目标不受影响。安装后仍保留默认主机名校验（证书 SAN 必须匹配）。</p>
-     */
-    public void installDefaultHttpsTrust() {
-        try {
-            SSLSocketFactory factory = CloudTrustStore.factory(
-                    trustStorePath(), trustStorePassword(), trustStoreType());
-            if (factory == null) {
-                return;
-            }
-            // 内网自签目标：SOYS 的 HTTP upstream 那一跳不认 registerUpstream 的 insecure 标记，
-            // 只信任库里的那一张证书时仍会在第一跳 PKIX（证书链/SAN/别名任一处不合就整页 502）。
-            // 这里对"私有地址"目标直接装 trust-all 工厂，与 registerUpstream(insecure=true) 的口径一致；
-            // 该方法只在私有地址（10/8、172.16/12、192.168/16、127/8、169.254/16）上被调用，
-            // 公网目标不受影响。
-            HttpsURLConnection.setDefaultSSLSocketFactory(trustAllFactory(factory));
-        } catch (Throwable t) {
-            LOG.log(Level.WARNING, "安装 SOYS upstream 默认信任库失败: " + t.getMessage());
-        }
-    }
-    /** 内网自签上游那一跳放宽为 trust-all（只在私有地址上调用）。 */
-    private static SSLSocketFactory trustAllFactory(SSLSocketFactory base) {
-        try {
-            javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
-            ctx.init(null, new javax.net.ssl.TrustManager[]{new javax.net.ssl.X509TrustManager() {
-                @Override
-                public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-                    return new java.security.cert.X509Certificate[0];
-                }
-            }}, new java.security.SecureRandom());
-            return ctx.getSocketFactory();
-        } catch (Throwable t) {
-            return base;
-        }
-    }
-
 
     /**
      * 当前会话快照（含已结束但还没被清理的记录）。

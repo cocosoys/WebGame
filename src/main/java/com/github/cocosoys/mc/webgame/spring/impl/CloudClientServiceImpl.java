@@ -827,6 +827,9 @@ public class CloudClientServiceImpl implements CloudClientService {
             dirty = true;
             persistNow();
             LOG.info("设备 " + c.getId() + "（" + c.getName() + "）的共享密钥已由绑定台账回写：" + ep);
+            // 绑定页（/cloud/{id}/）的 TOKEN 在发布时就烤进了 HTML；回写口令后必须重发一次，
+            // 否则页面里还是空 TOKEN，玩家启动会被 CloudPlayService 判「令牌不正确」。
+            publishPages();
             submitProbe(c, true);
         }
         return matched;
@@ -1555,7 +1558,11 @@ public class CloudClientServiceImpl implements CloudClientService {
             if (!packageId.isEmpty() && packageService != null) {
                 com.github.cocosoys.mc.webgame.spring.entity.ClientPackage pkg = packageService.find(packageId);
                 if (pkg != null) {
-                    mcVersion = pkg.getVersion();
+                    // 列表「MC 版本」列要显示的是解包目录名（如 1.7.10 / 1.16.5），不是包版本戳。
+                    String targetDir = pkg.getTargetDir().trim();
+                    if (!targetDir.isEmpty()) {
+                        mcVersion = targetDir;
+                    }
                     vo.setPackageName(pkg.getName());
                 }
             }
@@ -1614,9 +1621,9 @@ public class CloudClientServiceImpl implements CloudClientService {
             com.github.cocosoys.mc.webgame.web.cloud.CloudPlayService play = plugin.getCloudPlayService();
             String actualVersion = play == null ? "" : play.clientVersionOf(c, expected);
             vo.setClientVersion(actualVersion);
+            // 有期望版本但云机实际版本没探到时不判一致：未知 ≠ 已对齐，避免误判为已匹配。
             vo.setVersionMatch(expected.isEmpty()
-                    || actualVersion.isEmpty()
-                    || expected.equalsIgnoreCase(actualVersion));
+                    || (!actualVersion.isEmpty() && expected.equalsIgnoreCase(actualVersion)));
             if (play != null) {
                 vo.setEndUnconfirmed(play.hasUnconfirmedEnd(c.getId()));
                 vo.setBusy(play.isBusy(c.getId()));
