@@ -1,0 +1,28 @@
+# WebGame 云游戏运行参数表（YAML 模式，服务端权威）
+# 根节点 = 表名，键 = SOYS @TableId(AUTO) 生成的数字 id。
+# scope: "*" = 全局默认；"<云机 id>" = 单机覆盖（存在单机行时整行优先，否则用全局行）。
+# java_major: Java 主版本（如 8/17/21/25），0 = 按客户端版本自动推荐；只认云机 <安装根>\resources\java\jdk-<主版本>。
+# heap_mb: 堆内存 MB；jvm_args / game_args: 每行一条，game_args 支持 {target}/{host}/{port} 占位符（留空则按版本自动预填自动进服）。
+# 生效时机：下一次会话开始前下发；若点击「保存并重启当前会话」则立即对运行中的会话重配并重启客户端。
+cloud-runtime:
+  '1':
+    id: 1
+    scope: '*'
+    java_major: 0
+    heap_mb: 2048
+    jvm_args: ''
+    game_args: ''
+    opt_render_distance: 8
+    opt_fancy_graphics: true
+    opt_enable_vsync: false
+    opt_pause_on_lost_focus: false
+    opt_onboard_accessibility: false
+    options_extra: ''
+    stop_timeout_sec: 15
+    restart_max: 0
+    restart_backoff_sec: 5
+    verify_classes: true
+    extract_natives: true
+    main_class: ''
+    tweak_class: ''
+    updated_at: ''

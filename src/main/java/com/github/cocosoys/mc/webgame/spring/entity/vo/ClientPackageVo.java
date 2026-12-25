@@ -36,6 +36,8 @@ public class ClientPackageVo {
     private String urlProbedAt;
     /** Eagler 包被多少个客户端条目引用；云游戏包恒为 0。 */
     private int referenceCount;
+    /** Java 运行时主版本号（type=java 时有效）。 */
+    private int javaMajor;
 
     public ClientPackageVo() {
     }
@@ -67,6 +69,7 @@ public class ClientPackageVo {
         this.contentLength = p.getContentLength();
         this.lastModified = p.getLastModified();
         this.urlProbedAt = p.getUrlProbedAt();
+        this.javaMajor = p.getJavaMajor();
     }
 
     public String getId() {
@@ -259,5 +262,13 @@ public class ClientPackageVo {
 
     public void setUrlProbedAt(String urlProbedAt) {
         this.urlProbedAt = urlProbedAt;
+    }
+
+    public int getJavaMajor() {
+        return javaMajor;
+    }
+
+    public void setJavaMajor(int javaMajor) {
+        this.javaMajor = javaMajor;
     }
 }

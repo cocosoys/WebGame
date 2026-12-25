@@ -344,9 +344,14 @@ public final class CloudPlayService {
                     pkgTarget = pkg.getTargetDir();
                 }
             }
+            String gameTarget = joinTarget();
+            String mcVerForRuntime = !pkgTarget.isEmpty() ? pkgTarget
+                    : (c.getMcVersion() != null && !c.getMcVersion().isEmpty() ? c.getMcVersion() : c.getVersion());
+            s.mcVersion = mcVerForRuntime == null ? "" : mcVerForRuntime;
+            String rtJson = runtimeJson(c.getId(), s.mcVersion, gameTarget);
             String body = new com.github.cocosoys.mc.webgame.cloud.dto.SessionPrepareRequest(
                     sessionId, name, wantVersion, pkgUrl, pkgSha, pkgTarget,
-                    joinTarget(), displayJson(c.getId())).toJson();
+                    gameTarget, displayJson(c.getId()), rtJson).toJson();
             String resp = transport.prepare(s.control, key, body, 120_000);
             if (!ok(resp)) {
                 slots.remove(c.getId(), sessionId);
@@ -363,7 +368,28 @@ public final class CloudPlayService {
                         }
                     }
                 }
-                return AjaxResult.error("会话准备失败：" + errorOf(resp));
+                return AjaxResult.error("会话准备失败：" + prepareErrorOf(resp));
+            }
+            // 校验 agent 回执：旧版 agent 会静默忽略 javaMajor/heapMb/jvmArgs/gameArgs 等字段，
+            // 没有 runtimeApplied 回执必须明确报错，不能让管理员误以为参数已生效。
+            java.util.Map<String, Object> ack = com.github.cocosoys.mc.webgame.cloud.Json.parseObject(resp);
+            if (ack == null || !Boolean.TRUE.equals(ack.get("runtimeApplied"))) {
+                slots.remove(c.getId(), sessionId);
+                sessions.remove(sessionId);
+                return AjaxResult.error("云机会话代理未应用服务端下发的运行参数（缺少 runtimeApplied 回执），请先升级云机 cloud-session-agent");
+            }
+            int expectedJava = majorFromRuntimeFragment(rtJson);
+            if (expectedJava > 0) {
+                Object jObj = ack.get("java");
+                int actualMajor = (jObj instanceof java.util.Map
+                        && ((java.util.Map<?, ?>) jObj).get("major") instanceof Number)
+                        ? ((Number) ((java.util.Map<?, ?>) jObj).get("major")).intValue() : -1;
+                if (actualMajor != expectedJava) {
+                    slots.remove(c.getId(), sessionId);
+                    sessions.remove(sessionId);
+                    return AjaxResult.error("云机实际生效 Java 主版本（" + actualMajor + "）与 ERP 指定（Java "
+                            + expectedJava + "）不一致，已中止会话");
+                }
             }
             s.state = Session.STATE_RUNNING;
             s.gameState = "running";
@@ -888,6 +914,11 @@ public final class CloudPlayService {
         // 首连失败自动重试的次数：>0 且 joined=false 时，页面要重新盖上遮罩显示"正在重试"。
         // 只下发次数，不下发时刻 —— 页面不需要知道"什么时候重试的"，只需要知道"正在重试"。
         data.put("joinRetry", s.joinRetry);
+        // 「保存并重启当前会话」序号与提示：序号递增触发玩家页重新盖遮罩；
+        // restartNotice 在玩家重新进服（markJoined）后由服务端清空，页面据此知道可以揭开。
+        data.put("restartSeq", s.restartSeq);
+        data.put("restartNotice", (s.restartNotice != null && System.currentTimeMillis() < s.restartNoticeUntil)
+                ? s.restartNotice : "");
         // 用户 IP（浏览器源地址），与会话监控同一口径
         data.put("ownerIp", s.getOwnerIp());
         data.put("minHoldSeconds", minHoldSeconds());
@@ -1636,6 +1667,9 @@ public final class CloudPlayService {
         }
         s.joined = true;
         s.joinedAt = System.currentTimeMillis();
+        // 玩家重新进服成功，解除「客户端发生改动，正在重启…」遮罩
+        s.restartNotice = "";
+        s.restartNoticeUntil = 0;
         s.joinName = playerName == null ? "" : playerName;
         s.joinIp = ip == null ? "" : ip;
         s.joinBrand = brand == null ? "" : brand;
@@ -2227,7 +2261,7 @@ public final class CloudPlayService {
      * <p>scheme 与 MC 协议无关（MC 走明文 TCP），这里只取 host:port；读不到就返回空串，
      * 云机侧会退回 {@code mc_report_url} 的老行为。</p>
      */
-    private String joinTarget() {
+    public String joinTarget() {
         try {
             WebGameConfig cfg = plugin.getWebGameConfig();
             if (cfg == null) {
@@ -2271,6 +2305,141 @@ public final class CloudPlayService {
             plugin.getLogger().warning("读取云游戏显示参数失败（云机将沿用配置）：" + t);
             return "";
         }
+    }
+
+    /** 运行参数 JSON 片段（javaMajor/heapMb/jvmArgs/gameArgs/options/lifecycle），不带前导逗号。 */
+    private String runtimeJson(String clientId, String mcVersion, String gameTarget) {
+        try {
+            com.github.cocosoys.mc.webgame.spring.service.CloudRuntimeService svc =
+                    plugin.getCloudRuntimeService();
+            return svc == null ? "" : svc.prepareJson(clientId, mcVersion, gameTarget);
+        } catch (Throwable t) {
+            plugin.getLogger().warning("读取云游戏运行参数失败（云机将沿用配置）：" + t);
+            return "";
+        }
+    }
+
+    private static int majorFromRuntimeFragment(String rtJson) {
+        if (rtJson == null || rtJson.trim().isEmpty()) {
+            return 0;
+        }
+        java.util.Map<String, Object> m = com.github.cocosoys.mc.webgame.cloud.Json
+                .parseObject("{" + rtJson + "}");
+        Object v = m == null ? null : m.get("javaMajor");
+        return v instanceof Number ? ((Number) v).intValue() : 0;
+    }
+
+    /** 代理错误响应人话提取（优先按 JSON 解析避免反斜杠二次转义，退回旧正则）。 */
+    private static String prepareErrorOf(String resp) {
+        java.util.Map<String, Object> m = com.github.cocosoys.mc.webgame.cloud.Json.parseObject(resp);
+        if (m != null && m.get("error") != null && !String.valueOf(m.get("error")).isEmpty()) {
+            return String.valueOf(m.get("error"));
+        }
+        return errorOf(resp);
+    }
+
+    /**
+     * 保存并重启当前运行中的会话：保持 sessionId/player/saves_dir 不变，
+     * 把当前显示参数 + 最新运行参数发给 agent 的 /session/reconfigure，
+     * 由 agent 重写实例 JSON 与 options.txt 后调用 stream-server game/restart。
+     *
+     * <p>成功后递增 {@code restartSeq} 并设置 {@code restartNotice}，玩家包装页轮询到序号变化
+     * 立即盖回「客户端发生改动，正在重启…」遮罩，直到玩家重新进服（markJoined）后自动揭开。</p>
+     */
+    public AjaxResult reconfigureActiveSession(String clientId) {
+        String cid = clientId == null ? "" : clientId.trim();
+        if (cid.isEmpty()) {
+            return AjaxResult.error("缺少 clientId，无法定位要重启的运行中会话");
+        }
+        Session s = null;
+        for (Session it : sessions.values()) {
+            if (cid.equals(it.clientId) && !Session.STATE_ENDED.equals(it.state)) {
+                s = it;
+                break;
+            }
+        }
+        if (s == null) {
+            return AjaxResult.error("当前云机没有运行中的会话");
+        }
+        if (Session.STATE_PREPARING.equals(s.state)) {
+            return AjaxResult.error("该云机会话仍在准备客户端中，请等玩家进服后再保存并重启");
+        }
+        CloudClient c = findClient(s.clientId);
+        if (c == null) {
+            return AjaxResult.error("云机台账中找不到该设备：" + s.clientId);
+        }
+        long now = System.currentTimeMillis();
+        synchronized (s) {
+            if (s.restartSeqAt > 0 && now - s.restartSeqAt < 30_000L) {
+                return AjaxResult.error("上一次重配重启刚发出不到 30 秒，客户端还在重启中，请稍候再试");
+            }
+            s.restartSeqAt = now;
+        }
+
+        String target = joinTarget();
+        String mcVer = s.mcVersion == null ? "" : s.mcVersion;
+        if (mcVer.isEmpty()) {
+            ClientPackage pkg = desiredPackage(c);
+            String td = pkg != null ? pkg.getTargetDir() : "";
+            mcVer = !td.isEmpty() ? td : (c.getMcVersion() != null && !c.getMcVersion().isEmpty()
+                    ? c.getMcVersion() : c.getVersion());
+        }
+        String display = displayJson(s.clientId);
+        String rt = runtimeJson(s.clientId, mcVer, target);
+        StringBuilder jb = new StringBuilder("{\"sessionId\":\"")
+                .append(com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(s.sessionId))
+                .append("\",\"player\":\"")
+                .append(com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(s.player))
+                .append("\",\"gameServer\":\"")
+                .append(com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(target))
+                .append("\"");
+        if (display != null && !display.isEmpty()) {
+            jb.append(',').append(display);
+        }
+        if (rt != null && !rt.isEmpty()) {
+            jb.append(',').append(rt);
+        }
+        jb.append('}');
+
+        String key = c.getCloudKey() == null || c.getCloudKey().isEmpty() ? s.token : c.getCloudKey();
+        String resp;
+        try {
+            resp = transport.request(s.control, "/session/reconfigure", "POST", jb.toString(), key, 60_000L);
+        } catch (Throwable t) {
+            synchronized (s) {
+                s.restartSeqAt = 0;
+            }
+            return AjaxResult.error("调用云机重配接口失败（请确认云机已升级新版 agent）：" + t.getMessage());
+        }
+        java.util.Map<String, Object> m = com.github.cocosoys.mc.webgame.cloud.Json.parseObject(resp);
+        if (m == null || !Boolean.TRUE.equals(m.get("ok"))) {
+            synchronized (s) {
+                s.restartSeqAt = 0;
+            }
+            return AjaxResult.error("重配当前会话失败：" + prepareErrorOf(resp));
+        }
+
+        synchronized (s) {
+            s.state = Session.STATE_RUNNING;
+            s.joined = false;
+            s.joinedAt = 0;
+            s.leftAt = 0;
+            s.screenAt = 0;
+            s.stage = Session.STAGE_JVM;
+            s.armAt = now;
+            s.lastGameUpAt = now;
+            s.restarting = true;
+            s.restartingSince = now / 1000;
+            s.restartGraceLogged = false;
+            s.restartMarkerLogged = false;
+            s.restartSeq++;
+            s.restartNotice = "客户端发生改动，正在重启…";
+            s.restartNoticeUntil = now + 600_000L;
+            s.restartSeqAt = now;
+        }
+        LOG.info("会话 " + s.sessionId + " 已按 ERP 新运行参数重配并重启客户端（云机 " + s.clientId
+                + "，restartSeq=" + s.restartSeq + "）");
+        return AjaxResult.success("已向云机下发重配并重启客户端", m);
     }
 
     /**
@@ -2459,6 +2628,16 @@ public final class CloudPlayService {
         private int joinRetry;
         /** 重试发起时刻；0 = 没重试过。页面据此显示"正在重试"。 */
         private long joinRetryAt;
+        /** 本次会话用于解析运行参数的客户端版本（优先取 clientTargetDir）。 */
+        private String mcVersion = "";
+        /** 「保存并重启当前会话」递增序号；玩家页发现变大即重新盖遮罩。 */
+        private int restartSeq;
+        /** 非空时表示正在因配置改动重启，直到玩家重新进服后由 markJoined 清空。 */
+        private String restartNotice = "";
+        /** restartNotice 兜底过期时间（毫秒），防异常情况下提示永久挂着。 */
+        private long restartNoticeUntil;
+        /** 上一次发起重配的时刻（防 30 秒内重复点击）。 */
+        private long restartSeqAt;
 
         public boolean isJoined() {
             return joined;

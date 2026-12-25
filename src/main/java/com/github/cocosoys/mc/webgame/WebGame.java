@@ -8,10 +8,12 @@ import com.github.cocosoys.mc.webgame.spring.impl.WebGameClientServiceImpl;
 import com.github.cocosoys.mc.webgame.spring.impl.ClientPackageServiceImpl;
 import com.github.cocosoys.mc.webgame.spring.impl.CloudClientServiceImpl;
 import com.github.cocosoys.mc.webgame.spring.impl.CloudDisplayServiceImpl;
+import com.github.cocosoys.mc.webgame.spring.impl.CloudRuntimeServiceImpl;
 import com.github.cocosoys.mc.webgame.spring.service.WebGameClientService;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import com.github.cocosoys.mc.webgame.spring.service.ClientPackageService;
 import com.github.cocosoys.mc.webgame.spring.service.CloudDisplayService;
+import com.github.cocosoys.mc.webgame.spring.service.CloudRuntimeService;
 import com.github.cocosoys.mc.webgame.shttp.WebGameClientPages;
 import com.github.cocosoys.mc.webgame.shttp.CloudClientPages;
 import com.github.cocosoys.mc.webgame.shttp.GameHubPages;
@@ -71,6 +73,9 @@ public final class WebGame extends JavaPlugin implements Listener {
 
     /** 云游戏显示参数（cloud-display.yml：全局默认 + 每台云机覆盖）。 */
     private CloudDisplayService cloudDisplayService;
+
+    /** 云游戏运行参数（cloud-runtime.yml：Java/堆内存/启动参数等，服务端权威）。 */
+    private CloudRuntimeService cloudRuntimeService;
 
     /** 云游戏客户端页面热登记器（/cloud/ 选择页 + /cloud/&lt;id&gt;/）。 */
     private CloudClientPages cloudClientPages;
@@ -135,6 +140,7 @@ public final class WebGame extends JavaPlugin implements Listener {
             cloudClientService = new CloudClientServiceImpl(this, clientPackageService);
             // 显示参数没有依赖，单独初始化；读失败只会退化成出厂默认，不阻断启服
             cloudDisplayService = new CloudDisplayServiceImpl(this);
+            cloudRuntimeService = new CloudRuntimeServiceImpl(this);
         } catch (Throwable t) {
             getLogger().severe("WebGame 客户端制品库初始化失败：");
             t.printStackTrace();
@@ -456,6 +462,10 @@ public final class WebGame extends JavaPlugin implements Listener {
 
     public CloudDisplayService getCloudDisplayService() {
         return cloudDisplayService;
+    }
+
+    public CloudRuntimeService getCloudRuntimeService() {
+        return cloudRuntimeService;
     }
 
     /** 兼容旧调用名。 */

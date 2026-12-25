@@ -442,7 +442,24 @@ public class CloudClientServiceImpl implements CloudClientService {
 
     @Override
     public String publicBase() {
-        return packageBase;
+        String learned = packageBase == null ? "" : packageBase.trim();
+        if (!learned.isEmpty()) {
+            return learned;
+        }
+        // 回退：云机实例若由会话 agent 直管（cloud-stream clients 列表为空），不会上报 report_base，
+        // 导致 Paper 重启后 packageBase 恒为空、上传制品的下载地址生成为空。此时使用 config.yml 的 tunnel.public-base。
+        String raw = plugin.getWebGameConfig() == null ? "" : plugin.getWebGameConfig().getPublicBase();
+        if (raw == null) {
+            return "";
+        }
+        raw = raw.trim();
+        if (!(raw.startsWith("http://") || raw.startsWith("https://"))) {
+            return "";
+        }
+        while (raw.endsWith("/")) {
+            raw = raw.substring(0, raw.length() - 1);
+        }
+        return raw;
     }
 
     @Override

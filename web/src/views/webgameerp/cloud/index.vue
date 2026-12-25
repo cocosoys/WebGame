@@ -24,6 +24,14 @@
           @click="openDisplay(null)"
         >全局显示参数</el-button>
       </el-col>
+      <el-col :span="1.5">
+        <el-button
+          type="warning"
+          icon="el-icon-cpu"
+          size="mini"
+          @click="openRuntime(null)"
+        >全局运行参数</el-button>
+      </el-col>
       <el-col :span="7">
         <span class="entry-hint">允许玩家自选客户端：</span>
         <el-switch
@@ -222,6 +230,7 @@
               >设为默认设备</el-button>
               <el-button type="text" size="mini" @click="handleMore('key', scope.row)">密钥</el-button>
               <el-button type="text" size="mini" @click="handleMore('display', scope.row)">显示参数</el-button>
+              <el-button type="text" size="mini" @click="handleMore('runtime', scope.row)">运行参数</el-button>
               <el-button
                 type="text"
                 size="mini"
@@ -469,6 +478,183 @@
     </el-dialog>
 
     <el-dialog
+      :title="runtimeClientId ? ('运行参数 · ' + runtimeClientName) : '全局运行参数（所有未单独配置的云机）'"
+      :visible.sync="runtimeVisible"
+      width="780px"
+      :close-on-click-modal="false"
+      @closed="stopRuntimeJavaTimer"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="所有参数由服务端下发，云机不再自行决定 Java 版本或启动参数。保存后下次会话生效；「保存并重启当前会话」会立即重启该云机正在运行的客户端，玩家网页会看到「客户端发生改动，正在重启…」遮罩，重新进服后自动揭开。"
+      />
+
+      <el-card v-if="runtimeClientId" shadow="never" style="margin-bottom: 12px">
+        <div slot="header" style="display: flex; align-items: center; justify-content: space-between">
+          <span><b>云机 Java 运行时</b>（只认 resources\java\jdk-&lt;主版本&gt;）</span>
+          <el-button size="mini" icon="el-icon-refresh" :loading="runtimeJavaLoading" @click="refreshRuntimeJava">检测云机 Java</el-button>
+        </div>
+        <div v-if="!runtimeJavaInfo" class="form-hint">正在检测云机 Java…</div>
+        <template v-else>
+          <el-alert
+            v-if="!runtimeJavaInfo.online"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="runtimeJavaInfo.message || '云机 agent 不可达，请确认已升级支持 Java 下发的 cloud-session-agent'"
+          />
+          <template v-else>
+            <div style="margin-bottom: 8px; font-size: 12px; color: #606266">
+              资源目录：<code>{{ runtimeJavaInfo.resourceDir }}</code>
+            </div>
+            <div style="margin-bottom: 8px">
+              <span style="font-size: 12px; margin-right: 8px">已安装：</span>
+              <el-tag
+                v-for="m in (runtimeJavaInfo.availableMajors || [])"
+                :key="'j' + m"
+                size="mini"
+                type="success"
+                style="margin-right: 6px"
+              >Java {{ m }}</el-tag>
+              <el-tag v-if="!(runtimeJavaInfo.availableMajors || []).length" size="mini" type="danger">尚未安装任何 JDK</el-tag>
+            </div>
+            <el-alert
+              v-if="!runtimeJavaHasEffectiveMajor"
+              type="error"
+              :closable="false"
+              show-icon
+              style="margin-bottom: 8px"
+              :title="'当前生效 Java ' + runtimeEffectiveJavaMajorNow + ' 未安装在 resources\\java 下，启动会被拒绝（java_missing）。请先在下方下发对应 Java 运行时。'"
+            />
+            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px">
+              <el-select v-model="runtimeDeployPackageId" placeholder="选择 Java 运行时制品（Java 运行时页上传）" size="mini" style="width: 300px">
+                <el-option
+                  v-for="p in runtimeJavaPackages"
+                  :key="p.id"
+                  :label="(p.name || p.version || p.id) + '（Java ' + p.javaMajor + ' · ' + (p.source === 'external' ? '直链' : '上传') + '）'"
+                  :value="String(p.id)"
+                />
+              </el-select>
+              <el-checkbox v-model="runtimeDeployForce" size="mini">强制重装</el-checkbox>
+              <el-button
+                type="warning"
+                size="mini"
+                :loading="runtimeJavaDeploying"
+                :disabled="!runtimeDeployPackageId"
+                @click="deployRuntimeJava"
+              >下发安装到云机</el-button>
+            </div>
+            <div v-if="runtimeJavaProgress && runtimeJavaProgress.state && runtimeJavaProgress.state !== 'idle'" style="margin-top: 10px">
+              <el-progress
+                :percentage="Number(runtimeJavaProgress.percent) || 0"
+                :status="runtimeJavaProgress.state === 'done' ? 'success' : ((runtimeJavaProgress.state === 'error' || runtimeJavaProgress.state === 'failed') ? 'exception' : undefined)"
+              />
+              <div class="form-hint">
+                Java {{ runtimeJavaProgress.javaMajor }} · 状态 {{ runtimeJavaProgress.state }}
+                <span v-if="runtimeJavaProgress.error" style="color: #f56c6c"> · {{ runtimeJavaProgress.error }}</span>
+                <span v-else-if="runtimeJavaProgress.targetDir"> · 目录 {{ runtimeJavaProgress.targetDir }}</span>
+              </div>
+            </div>
+          </template>
+        </template>
+      </el-card>
+
+      <el-form :model="runtimeForm" label-width="128px" size="small">
+        <el-form-item label="Java 主版本">
+          <el-input-number v-model="runtimeForm.javaMajor" :min="0" :max="100" :step="1" controls-position="right" style="width: 150px" />
+          <div class="form-hint">
+            0 = 按客户端版本自动推荐。当前客户端版本 <b>{{ runtimeClientVersion || '未知' }}</b>，
+            推荐 <b>Java {{ runtimeRecommendedJavaMajor }}</b>，本次保存后生效 <b>Java {{ runtimeEffectiveJavaMajorNow }}</b>。
+            禁止退用更高版本或系统 JDK。
+          </div>
+        </el-form-item>
+        <el-form-item label="堆内存 (MB)">
+          <el-input-number v-model="runtimeForm.heapMb" :min="256" :max="131072" :step="512" controls-position="right" style="width: 150px" />
+          <div class="form-hint">写入 -Xmx（-Xms 与 -Xmx 同值）。</div>
+        </el-form-item>
+        <el-form-item label="JVM 参数">
+          <el-input
+            v-model="runtimeForm.jvmArgs"
+            type="textarea"
+            :rows="3"
+            :placeholder="['-XX:+UseG1GC', '-XX:+ParallelRefProcEnabled'].join('\n')"
+          />
+          <div class="form-hint">
+            每行一条。1.16–1.19 会自动附带离线社交绕过参数（-Dminecraft.api.*），你在这里写的同名 -D 参数放在后面、会覆盖它。
+          </div>
+        </el-form-item>
+        <el-form-item label="游戏参数">
+          <el-input
+            v-model="runtimeForm.gameArgs"
+            type="textarea"
+            :rows="3"
+            :placeholder="runtimeRecommendedGameArgs"
+          />
+          <div class="form-hint">
+            每行一条，支持 {target}（host:port）、{host}、{port} 占位符。留空 = 按版本自动进服。
+            <el-button type="text" size="mini" style="margin-left: 6px" @click="runtimeForm.gameArgs = runtimeRecommendedGameArgs">填入推荐参数</el-button>
+            <div style="margin-top: 2px"><b>{{ runtimeRecommendedGameArgs }}</b></div>
+          </div>
+        </el-form-item>
+        <el-form-item label="options 渲染距离">
+          <el-input-number v-model="runtimeForm.optRenderDistance" :min="2" :max="64" :step="1" controls-position="right" style="width: 130px" />
+        </el-form-item>
+        <el-form-item label="options 开关">
+          <div class="runtime-opt-switches">
+            <el-checkbox v-model="runtimeForm.optFancyGraphics">精美画质 fancyGraphics</el-checkbox>
+            <el-checkbox v-model="runtimeForm.optEnableVsync">垂直同步 enableVsync</el-checkbox>
+            <el-checkbox v-model="runtimeForm.optPauseOnLostFocus">失焦暂停 pauseOnLostFocus</el-checkbox>
+            <el-checkbox v-model="runtimeForm.optOnboardAccessibility">辅助功能引导 onboardAccessibility</el-checkbox>
+          </div>
+        </el-form-item>
+        <el-form-item label="options 附加项">
+          <el-input
+            v-model="runtimeForm.optionsExtra"
+            type="textarea"
+            :rows="2"
+            :placeholder="['fov:90', 'gamma:1.0'].join('\n')"
+          />
+          <div class="form-hint">每行 key:value（fullscreen 与 version 由显示参数/版本流程接管，此处会被忽略）。</div>
+        </el-form-item>
+        <el-form-item label="守护 / 重启参数">
+          <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 12px">
+            <span>停服超时(秒) <el-input-number v-model="runtimeForm.stopTimeoutSec" :min="1" :max="120" size="mini" style="width: 90px" /></span>
+            <span>重拉次数 <el-input-number v-model="runtimeForm.restartMax" :min="0" :max="10" size="mini" style="width: 80px" /></span>
+            <span>重拉间隔(秒) <el-input-number v-model="runtimeForm.restartBackoffSec" :min="1" :max="120" size="mini" style="width: 90px" /></span>
+          </div>
+        </el-form-item>
+        <el-form-item label="高级覆盖">
+          <div style="display: flex; gap: 8px; margin-bottom: 6px">
+            <el-input v-model="runtimeForm.mainClass" placeholder="mainClass（留空用实例默认）" size="mini" />
+            <el-input v-model="runtimeForm.tweakClass" placeholder="tweakClass（留空不覆盖）" size="mini" />
+          </div>
+          <div class="form-hint">一般无需填写；仅特殊加载器排障时使用。</div>
+        </el-form-item>
+      </el-form>
+      <span slot="footer">
+        <el-button
+          v-if="runtimeClientId"
+          size="small"
+          style="float: left; color: #f56c6c"
+          :loading="runtimeSaving"
+          @click="resetRuntime"
+        >回落全局默认</el-button>
+        <el-button size="small" :disabled="runtimeSaving" @click="runtimeVisible = false">取消</el-button>
+        <el-button type="primary" size="small" :loading="runtimeSaving" @click="saveRuntime(false)">保存</el-button>
+        <el-button
+          v-if="runtimeClientId"
+          type="warning"
+          size="small"
+          :loading="runtimeSaving"
+          @click="confirmSaveRuntimeRestart"
+        >保存并重启当前会话</el-button>
+      </span>
+    </el-dialog>
+
+    <el-dialog
       :title="'机器参数 · ' + machineConfigClientName"
       :visible.sync="machineConfigVisible"
       width="900px"
@@ -576,6 +762,12 @@ import {
   resolveCloudDisplay,
   saveCloudDisplay,
   resetCloudDisplay,
+  resolveCloudRuntime,
+  saveCloudRuntime,
+  resetCloudRuntime,
+  getCloudRuntimeJava,
+  deployCloudRuntimeJava,
+  getCloudRuntimeJavaStatus,
   getCloudMachineConfig,
   setCloudMachineConfig
 } from '@/api/erp'
@@ -636,6 +828,27 @@ const emptyDisplayForm = () => ({
   maxFps: 120
 })
 
+/** 运行参数表单：与后端 CloudRuntimeProfile 字段一一对应（camelCase）。 */
+const emptyRuntimeForm = () => ({
+  javaMajor: 0,
+  heapMb: 2048,
+  jvmArgs: '',
+  gameArgs: '',
+  optRenderDistance: 8,
+  optFancyGraphics: true,
+  optEnableVsync: false,
+  optPauseOnLostFocus: false,
+  optOnboardAccessibility: false,
+  optionsExtra: '',
+  stopTimeoutSec: 15,
+  restartMax: 0,
+  restartBackoffSec: 5,
+  verifyClasses: true,
+  extractNatives: true,
+  mainClass: '',
+  tweakClass: ''
+})
+
 export default {
   name: 'WebGameCloudClients',
   data() {
@@ -669,6 +882,25 @@ export default {
       displayClientId: '',
       displayClientName: '',
       displayForm: emptyDisplayForm(),
+      /** 运行参数（服务端权威 Java / 启动参数）；runtimeClientId 为空表示编辑全局默认。 */
+      runtimeVisible: false,
+      runtimeSaving: false,
+      runtimeClientId: '',
+      runtimeClientName: '',
+      runtimeForm: emptyRuntimeForm(),
+      runtimeClientVersion: '',
+      runtimeRecommendedJavaMajor: 8,
+      runtimeRecommendedGameArgs: '',
+      runtimeHasOverride: false,
+      runtimeJavaInfo: null,
+      runtimeJavaLoading: false,
+      runtimeDeployPackageId: '',
+      runtimeDeployForce: false,
+      runtimeJavaDeploying: false,
+      runtimeJavaProgress: null,
+      runtimeJavaTimer: null,
+      runtimeJavaWasRunning: false,
+      javaPackages: [],
       /** 云机运行参数（stream-config.toml）：读的是云机生效视图，写只写单键。 */
       machineConfigVisible: false,
       machineConfigLoading: false,
@@ -686,6 +918,18 @@ export default {
   computed: {
     entryUrl() {
       return window.location.origin + '/web/plugins/WebGame/cloud/'
+    },
+    runtimeEffectiveJavaMajorNow() {
+      const v = Number(this.runtimeForm.javaMajor) || 0
+      return v > 0 ? v : (Number(this.runtimeRecommendedJavaMajor) || 8)
+    },
+    runtimeJavaHasEffectiveMajor() {
+      if (!this.runtimeJavaInfo || !this.runtimeJavaInfo.online) return true
+      const avail = this.runtimeJavaInfo.availableMajors || []
+      return avail.map(Number).indexOf(Number(this.runtimeEffectiveJavaMajorNow)) !== -1
+    },
+    runtimeJavaPackages() {
+      return (this.javaPackages || []).filter(p => p && (p.type === 'java' || Number(p.javaMajor) > 0))
     },
     scopeOptions() {
       const list = this.scopes.slice()
@@ -756,6 +1000,7 @@ export default {
     this.destroySortable()
     this.stopBindPoll()
     this.stopUpdatePoll()
+    this.stopRuntimeJavaTimer()
   },
   methods: {
     /**
@@ -1176,6 +1421,7 @@ export default {
         case 'default': this.handleSetDefault(row); break
         case 'key': this.handleUpdateKey(row); break
         case 'display': this.openDisplay(row); break
+        case 'runtime': this.openRuntime(row); break
         case 'config': this.openMachineConfig(row); break
         case 'forceEnd': this.handleForceEnd(row); break
         case 'restart': this.handleRestart(row); break
@@ -1252,6 +1498,170 @@ export default {
           this.displaySaving = false
         })
       }).catch(() => {})
+    },
+    openRuntime(row) {
+      this.runtimeClientId = row ? String(row.id) : ''
+      this.runtimeClientName = row ? (row.name || row.id) : ''
+      this.runtimeForm = emptyRuntimeForm()
+      this.runtimeJavaInfo = null
+      this.runtimeJavaProgress = null
+      this.runtimeDeployPackageId = ''
+      this.stopRuntimeJavaTimer()
+      this.runtimeVisible = true
+      resolveCloudRuntime(this.runtimeClientId).then(res => {
+        const d = (res && res.data) || {}
+        this.runtimeClientVersion = d.clientVersion || ''
+        this.runtimeRecommendedJavaMajor = Number(d.recommendedJavaMajor) || 8
+        this.runtimeRecommendedGameArgs = d.recommendedGameArgs || ''
+        this.runtimeHasOverride = !!d.hasOverride
+        this.fillRuntimeForm(d.profile || {})
+        this.preselectRuntimeJavaPackage()
+      }).catch(() => {})
+      listClientPackages('java').then(res => {
+        const data = res && res.data
+        this.javaPackages = Array.isArray(data) ? data : ((data && data.rows) || [])
+        this.preselectRuntimeJavaPackage()
+      }).catch(() => {})
+      if (this.runtimeClientId) {
+        this.refreshRuntimeJava()
+      }
+    },
+    fillRuntimeForm(row) {
+      const d = emptyRuntimeForm()
+      this.runtimeForm = {
+        javaMajor: Number(row.javaMajor) || 0,
+        heapMb: Number(row.heapMb) || d.heapMb,
+        jvmArgs: row.jvmArgs || '',
+        gameArgs: row.gameArgs || '',
+        optRenderDistance: Number(row.optRenderDistance) || d.optRenderDistance,
+        optFancyGraphics: row.optFancyGraphics !== undefined ? !!row.optFancyGraphics : d.optFancyGraphics,
+        optEnableVsync: row.optEnableVsync !== undefined ? !!row.optEnableVsync : d.optEnableVsync,
+        optPauseOnLostFocus: row.optPauseOnLostFocus !== undefined ? !!row.optPauseOnLostFocus : d.optPauseOnLostFocus,
+        optOnboardAccessibility: row.optOnboardAccessibility !== undefined ? !!row.optOnboardAccessibility : d.optOnboardAccessibility,
+        optionsExtra: row.optionsExtra || '',
+        stopTimeoutSec: Number(row.stopTimeoutSec) || d.stopTimeoutSec,
+        restartMax: row.restartMax !== undefined ? (Number(row.restartMax) || 0) : d.restartMax,
+        restartBackoffSec: Number(row.restartBackoffSec) || d.restartBackoffSec,
+        verifyClasses: row.verifyClasses !== undefined ? !!row.verifyClasses : d.verifyClasses,
+        extractNatives: row.extractNatives !== undefined ? !!row.extractNatives : d.extractNatives,
+        mainClass: row.mainClass || '',
+        tweakClass: row.tweakClass || ''
+      }
+    },
+    preselectRuntimeJavaPackage() {
+      if (this.runtimeDeployPackageId) return
+      const want = Number(this.runtimeEffectiveJavaMajorNow)
+      const hit = this.runtimeJavaPackages.find(p => Number(p.javaMajor) === want)
+      if (hit) this.runtimeDeployPackageId = String(hit.id)
+    },
+    runtimeErrText(err) {
+      if (typeof err === 'string') return err
+      return (err && err.message) || '请求失败，请稍后重试'
+    },
+    confirmSaveRuntimeRestart() {
+      this.$confirm(
+        '保存新运行参数并立即重启这台云机当前正在运行的客户端？玩家网页会出现「客户端发生改动，正在重启…」遮罩，重新进服后自动恢复画面。',
+        '确认重启当前会话',
+        { type: 'warning', confirmButtonText: '保存并重启', cancelButtonText: '取消' }
+      ).then(() => this.saveRuntime(true)).catch(() => {})
+    },
+    saveRuntime(restart) {
+      this.runtimeSaving = true
+      saveCloudRuntime(this.runtimeClientId, this.runtimeForm, restart).then(res => {
+        this.$modal.msgSuccess((res && res.msg) || (restart ? '已保存并重启当前会话' : '已保存（下次会话生效）'))
+        this.runtimeVisible = false
+      }).catch(err => {
+        const msg = this.runtimeErrText(err)
+        if (restart || msg.length > 30) {
+          this.$alert(msg, restart ? '重启当前会话未完成' : '保存失败', { type: 'warning' }).catch(() => {})
+        }
+      }).finally(() => {
+        this.runtimeSaving = false
+      })
+    },
+    resetRuntime() {
+      if (!this.runtimeClientId) return
+      this.$confirm('删除这台云机的运行参数单独配置，回落到全局默认？', '提示', { type: 'warning' }).then(() => {
+        this.runtimeSaving = true
+        resetCloudRuntime(this.runtimeClientId).then(res => {
+          this.$modal.msgSuccess((res && res.msg) || '已回落到全局默认')
+          this.runtimeVisible = false
+        }).catch(() => {}).finally(() => {
+          this.runtimeSaving = false
+        })
+      }).catch(() => {})
+    },
+    stopRuntimeJavaTimer() {
+      if (this.runtimeJavaTimer) {
+        clearInterval(this.runtimeJavaTimer)
+        this.runtimeJavaTimer = null
+      }
+      this.runtimeJavaWasRunning = false
+    },
+    isRuntimeJavaRunning(pr) {
+      if (!pr) return false
+      if (pr.running === true) return true
+      const st = String(pr.state || '').toLowerCase()
+      return ['queued', 'pending', 'running', 'accepted', 'downloading', 'extracting', 'verifying', 'installing', 'starting'].indexOf(st) !== -1
+    },
+    refreshRuntimeJava() {
+      if (!this.runtimeClientId) return
+      this.runtimeJavaLoading = true
+      getCloudRuntimeJava(this.runtimeClientId).then(res => {
+        const info = (res && res.data) || null
+        this.runtimeJavaInfo = info
+        if (info && info.redeploy && (info.redeploy.state || info.redeploy.running)) {
+          this.runtimeJavaProgress = info.redeploy
+          if (this.isRuntimeJavaRunning(info.redeploy)) this.ensureRuntimeJavaPolling()
+        }
+      }).catch(() => {}).finally(() => {
+        this.runtimeJavaLoading = false
+      })
+    },
+    ensureRuntimeJavaPolling() {
+      if (this.runtimeJavaTimer) return
+      this.runtimeJavaWasRunning = true
+      this.runtimeJavaTimer = setInterval(() => this.pollRuntimeJavaStatus(), 2000)
+      this.pollRuntimeJavaStatus()
+    },
+    pollRuntimeJavaStatus() {
+      if (!this.runtimeClientId || !this.runtimeVisible) {
+        this.stopRuntimeJavaTimer()
+        return
+      }
+      getCloudRuntimeJavaStatus(this.runtimeClientId).then(res => {
+        const d = (res && res.data) || {}
+        const pr = d.progress || null
+        if (pr && (pr.state || pr.running)) {
+          this.runtimeJavaProgress = pr
+          const running = this.isRuntimeJavaRunning(pr)
+          if (!running && this.runtimeJavaWasRunning) {
+            this.runtimeJavaWasRunning = false
+            this.stopRuntimeJavaTimer()
+            this.refreshRuntimeJava()
+            if (pr.state === 'done') {
+              this.$modal.msgSuccess('Java ' + (pr.javaMajor || '') + ' 运行时已安装到 resources\\java')
+            } else if (pr.state === 'error') {
+              this.$alert(pr.error || 'Java 运行时下发失败', '下发失败', { type: 'error' }).catch(() => {})
+            }
+          }
+        }
+      }).catch(() => {
+        this.stopRuntimeJavaTimer()
+      })
+    },
+    deployRuntimeJava() {
+      if (!this.runtimeClientId || !this.runtimeDeployPackageId) return
+      this.runtimeJavaDeploying = true
+      deployCloudRuntimeJava(this.runtimeClientId, this.runtimeDeployPackageId, this.runtimeDeployForce).then(res => {
+        this.$modal.msgSuccess((res && res.msg) || '已开始下发 Java 运行时')
+        this.ensureRuntimeJavaPolling()
+      }).catch(err => {
+        const msg = this.runtimeErrText(err)
+        this.$alert(msg, 'Java 运行时下发未受理', { type: 'warning' }).catch(() => {})
+      }).finally(() => {
+        this.runtimeJavaDeploying = false
+      })
     },
     /**
      * 打开「机器参数」：直接读云机上的 stream-config.toml。
@@ -1603,6 +2013,11 @@ export default {
   margin-top: 4px;
   font-size: 12px;
   color: #909399;
+}
+.runtime-opt-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
 }
 .reason {
   display: inline-block;

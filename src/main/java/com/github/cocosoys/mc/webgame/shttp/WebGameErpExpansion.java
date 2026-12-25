@@ -159,6 +159,10 @@ public final class WebGameErpExpansion extends McerpExpansion {
                 controllers.add(new com.github.cocosoys.mc.webgame.spring.controller
                         .WebGameCloudDisplayController(plugin.getCloudDisplayService()));
             }
+            if (plugin.getCloudRuntimeService() != null) {
+                controllers.add(new com.github.cocosoys.mc.webgame.spring.controller
+                        .WebGameCloudRuntimeController(plugin.getCloudRuntimeService()));
+            }
             // 绑定台账：能看设备的人就能看"谁绑了哪台"；保存配置/强拆另需 edit/delete
             if (plugin.getDataStore() != null) {
                 controllers.add(new com.github.cocosoys.mc.webgame.spring.controller

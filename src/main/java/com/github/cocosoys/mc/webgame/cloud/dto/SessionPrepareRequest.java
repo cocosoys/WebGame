@@ -27,10 +27,19 @@ public final class SessionPrepareRequest {
      * 字符串"的老写法，不用引入嵌套 JSON 解析。语义上它们仍是一组，一起出现一起生效。</p>
      */
     public final String displayJson;
+    /** 运行参数片段（javaMajor/heapMb/jvmArgs/gameArgs/optRenderDistance 等），不带前导逗号。 */
+    public final String runtimeJson;
 
     public SessionPrepareRequest(String sessionId, String player, String clientVersion,
                                  String clientUrl, String clientSha256, String clientTargetDir,
                                  String gameServer, String displayJson) {
+        this(sessionId, player, clientVersion, clientUrl, clientSha256, clientTargetDir,
+                gameServer, displayJson, "");
+    }
+
+    public SessionPrepareRequest(String sessionId, String player, String clientVersion,
+                                 String clientUrl, String clientSha256, String clientTargetDir,
+                                 String gameServer, String displayJson, String runtimeJson) {
         this.sessionId = nz(sessionId);
         this.player = nz(player);
         this.clientVersion = nz(clientVersion);
@@ -39,6 +48,7 @@ public final class SessionPrepareRequest {
         this.clientTargetDir = nz(clientTargetDir);
         this.gameServer = nz(gameServer);
         this.displayJson = nz(displayJson).trim();
+        this.runtimeJson = nz(runtimeJson).trim();
     }
 
     /** 保持改造前的转义范围：只有四个 client* 字段被转义，sessionId/player 原样输出。 */
@@ -49,10 +59,14 @@ public final class SessionPrepareRequest {
                 + ",\"clientSha256\":\"" + Json.escape(clientSha256) + "\""
                 + ",\"clientTargetDir\":\"" + Json.escape(clientTargetDir) + "\""
                 + ",\"gameServer\":\"" + Json.escape(gameServer) + "\"";
-        if (displayJson.isEmpty()) {
-            return head + "}";
+        StringBuilder sb = new StringBuilder(head);
+        if (!displayJson.isEmpty()) {
+            sb.append(',').append(displayJson);
         }
-        return head + "," + displayJson + "}";
+        if (!runtimeJson.isEmpty()) {
+            sb.append(',').append(runtimeJson);
+        }
+        return sb.append('}').toString();
     }
 
     private static String nz(String s) {

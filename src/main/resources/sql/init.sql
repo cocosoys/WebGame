@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS `client-packages` (
   `enabled` TINYINT NOT NULL DEFAULT 1,
   `source` VARCHAR(255) NULL,
   `notes` TEXT NULL,
+  `java_major` INT NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -75,4 +76,28 @@ CREATE TABLE IF NOT EXISTS `cloud-bindings` (
   `updated_at` BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_cloud_binding_address` (`address`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `cloud-runtime` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `scope` VARCHAR(64) NOT NULL DEFAULT '*',
+  `java_major` INT NOT NULL DEFAULT 0,
+  `heap_mb` INT NOT NULL DEFAULT 2048,
+  `jvm_args` TEXT NULL,
+  `game_args` TEXT NULL,
+  `opt_render_distance` INT NOT NULL DEFAULT 8,
+  `opt_fancy_graphics` TINYINT NOT NULL DEFAULT 1,
+  `opt_enable_vsync` TINYINT NOT NULL DEFAULT 0,
+  `opt_pause_on_lost_focus` TINYINT NOT NULL DEFAULT 0,
+  `opt_onboard_accessibility` TINYINT NOT NULL DEFAULT 0,
+  `options_extra` TEXT NULL,
+  `stop_timeout_sec` INT NOT NULL DEFAULT 15,
+  `restart_max` INT NOT NULL DEFAULT 0,
+  `restart_backoff_sec` INT NOT NULL DEFAULT 5,
+  `verify_classes` TINYINT NOT NULL DEFAULT 1,
+  `extract_natives` TINYINT NOT NULL DEFAULT 1,
+  `main_class` VARCHAR(255) NULL,
+  `tweak_class` VARCHAR(255) NULL,
+  `updated_at` VARCHAR(255) NULL,
+  PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

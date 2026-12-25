@@ -177,6 +177,23 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                         p.setTargetDir(validateTargetDir(targetDir));
                     }
                 }
+                if (p.isJava()) {
+                    if (body.containsKey("javaMajor")) {
+                        int jm = toInt(body.get("javaMajor"), 0);
+                        if (jm < 5 || jm > 100) {
+                            return AjaxResult.error("Java 主版本号需在 5~100 之间（如 8 / 17 / 21 / 25）");
+                        }
+                        p.setJavaMajor(jm);
+                    }
+                    if (body.containsKey("sha256")) {
+                        String sha = str(body.get("sha256")).trim().toLowerCase();
+                        if (!sha.isEmpty() && !isSha256(sha)) {
+                            return AjaxResult.error("sha256 需要 64 位十六进制字符");
+                        }
+                        p.setSha256(sha);
+                        p.setSha256Source(sha.isEmpty() ? "" : ClientPackage.SHA_MANUAL);
+                    }
+                }
                 if (p.isEagler() && body.containsKey("entryPath")) {
                     if (p.isBuiltin()) {
                         return AjaxResult.error("内置客户端包的入口固定为 index.html，不可修改");
@@ -201,13 +218,13 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                     }
                     boolean changed = !url.equals(p.getExternalUrl());
                     p.setExternalUrl(url);
-                    if (changed && p.isCloud()) {
-                        // 换链接等于换制品：重新探测，并让版本号跟着新内容走
+                    if (changed && (p.isCloud() || p.isJava())) {
+                        // 换链接等于换制品：重新探测元数据；java 包版本仍由 javaMajor 决定
                         LinkProbe probe = probeLink(url);
                         p.setContentLength(probe.length);
                         p.setLastModified(probe.lastModified);
                         p.setUrlProbedAt(now());
-                        if (!body.containsKey("version")) {
+                        if (!body.containsKey("version") && p.isCloud()) {
                             p.setVersion(deriveVersion(probe));
                         }
                         String src = p.getSha256Source();
@@ -216,7 +233,6 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                                 p.setSha256(probe.sha);
                                 p.setSha256Source(ClientPackage.SHA_HEADER);
                             } else {
-                                // 上游不给校验头：清空旧值，等首次下载由云机回填
                                 p.setSha256("");
                                 p.setSha256Source("");
                             }
@@ -283,7 +299,7 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         try {
             if (p.isEagler() && !p.isExternal()) {
                 deleteRecursively(new File(plugin.getDataFolder(), "packages/" + p.getFile()));
-            } else if (p.isCloud() && !str(p.getFile()).isEmpty()) {
+            } else if ((p.isCloud() || p.isJava()) && !str(p.getFile()).isEmpty()) {
                 // 直链制品没有本地文件（file 为空），跳过磁盘清理，避免误删 packages 根目录
                 File f = new File(packagesDir(), p.getFile());
                 File parent = f.getParentFile();
@@ -314,7 +330,7 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         try {
             String type = normalizeType(str(body == null ? null : body.get("type")));
             if (type.isEmpty()) {
-                return AjaxResult.error("请选择客户端类型（eagler / cloud）");
+                return AjaxResult.error("请选择类型（eagler / cloud / java）");
             }
             String fileName = safeFileName(str(body == null ? null : body.get("fileName")));
             if (fileName.isEmpty()) {
@@ -326,9 +342,10 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                     || fileName.toLowerCase().endsWith(".zip"))) {
                 return AjaxResult.error("Eagler 客户端仅支持 .html/.htm/.zip");
             }
-            if (ClientPackage.TYPE_CLOUD.equals(type)
+            if ((ClientPackage.TYPE_CLOUD.equals(type) || ClientPackage.TYPE_JAVA.equals(type))
                     && !fileName.toLowerCase().endsWith(".zip")) {
-                return AjaxResult.error("云游戏客户端仅支持 .zip");
+                return AjaxResult.error(ClientPackage.TYPE_JAVA.equals(type)
+                        ? "Java 运行时仅支持 .zip 压缩包" : "云游戏客户端仅支持 .zip");
             }
             String name = str(body == null ? null : body.get("name")).trim();
             if (name.isEmpty()) {
@@ -336,6 +353,7 @@ public class ClientPackageServiceImpl implements ClientPackageService {
             }
             String version = str(body == null ? null : body.get("version")).trim();
             String targetDir = str(body == null ? null : body.get("targetDir")).trim();
+            int javaMajor = 0;
             if (ClientPackage.TYPE_CLOUD.equals(type)) {
                 if (version.isEmpty()) {
                     version = targetDir.isEmpty() ? DEFAULT_TARGET_DIR : targetDir;
@@ -344,6 +362,15 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                     targetDir = version;
                 }
                 targetDir = validateTargetDir(targetDir);
+            } else if (ClientPackage.TYPE_JAVA.equals(type)) {
+                javaMajor = toInt(body == null ? null : body.get("javaMajor"), 0);
+                if (javaMajor < 5 || javaMajor > 100) {
+                    return AjaxResult.error("Java 运行时需填写有效的主版本号（如 8 / 17 / 21 / 25）");
+                }
+                if (version.isEmpty()) {
+                    version = "JDK " + javaMajor;
+                }
+                targetDir = "";
             }
             long size = toLong(body == null ? null : body.get("size"), 0L);
 
@@ -353,7 +380,7 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                 return AjaxResult.error("无法创建上传临时文件");
             }
             uploads.put(uploadId, new UploadSession(uploadId, part, type, fileName, name,
-                    version, targetDir, size));
+                    version, targetDir, size, javaMajor));
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("uploadId", uploadId);
             data.put("chunkSize", CHUNK_SIZE);
@@ -448,6 +475,36 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                 refreshPages();
                 return AjaxResult.success("云游戏客户端包已上传：" + p.getName(), vo(p));
             }
+            if (ClientPackage.TYPE_JAVA.equals(session.type)) {
+                String relVer = validateJavaZip(session.part, session.javaMajor);
+                ClientPackage p = new ClientPackage();
+                p.setType(ClientPackage.TYPE_JAVA);
+                p.setName(session.name);
+                p.setVersion(session.version.isEmpty() ? "JDK " + session.javaMajor : session.version);
+                p.setJavaMajor(session.javaMajor);
+                p.setTargetDir("");
+                p.setSha256(sha);
+                p.setSize(uploadedSize);
+                p.setFiles(countZipEntries(session.part));
+                p.setUploadedAt(now());
+                p.setEnabled(true);
+                p.setSource(ClientPackage.SOURCE_UPLOADED);
+                p.setNotes("release JAVA_VERSION=" + relVer);
+                String id = saveWithAutoId(p);
+                created = p;
+                File dir = new File(packagesDir(), "java/" + id);
+                ensureDir(dir);
+                File target = new File(dir, session.fileName);
+                Files.move(session.part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                moved = target;
+                createdDir = dir;
+                p.setFile("java/" + id + "/" + session.fileName);
+                p.setSize(target.length());
+                store.save(p);
+                packages.put(id, p);
+                refreshPages();
+                return AjaxResult.success("Java 运行时包已上传（Java " + session.javaMajor + "）：" + p.getName(), vo(p));
+            }
 
             ClientPackage p = new ClientPackage();
             p.setType(ClientPackage.TYPE_EAGLER);
@@ -528,8 +585,9 @@ public class ClientPackageServiceImpl implements ClientPackageService {
             if (type.isEmpty()) {
                 type = ClientPackage.TYPE_EAGLER;
             }
-            if (!ClientPackage.TYPE_EAGLER.equals(type) && !ClientPackage.TYPE_CLOUD.equals(type)) {
-                return AjaxResult.error("客户端类型只能是 eagler 或 cloud");
+            if (!ClientPackage.TYPE_EAGLER.equals(type) && !ClientPackage.TYPE_CLOUD.equals(type)
+                    && !ClientPackage.TYPE_JAVA.equals(type)) {
+                return AjaxResult.error("类型只能是 eagler、cloud 或 java");
             }
             String url = str(body == null ? null : body.get("externalUrl")).trim();
             if (!isHttpUrl(url)) {
@@ -593,13 +651,38 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                 if (p.getVersion().isEmpty()) {
                     return AjaxResult.error("无法从上游派生版本号，请手填版本");
                 }
+            } else if (ClientPackage.TYPE_JAVA.equals(type)) {
+                int jm = toInt(body.get("javaMajor"), 0);
+                if (jm < 5 || jm > 100) {
+                    return AjaxResult.error("Java 运行时直链需填写有效的主版本号（如 8 / 17 / 21 / 25）");
+                }
+                p.setJavaMajor(jm);
+                p.setTargetDir("");
+                String givenVersion = str(body.get("version")).trim();
+                p.setVersion(givenVersion.isEmpty() ? "JDK " + jm : givenVersion);
+                LinkProbe probe = probeLink(url);
+                p.setContentLength(probe.length);
+                p.setLastModified(probe.lastModified);
+                p.setUrlProbedAt(now());
+                String givenSha = str(body.get("sha256")).trim().toLowerCase();
+                if (!givenSha.isEmpty()) {
+                    if (!isSha256(givenSha)) {
+                        return AjaxResult.error("sha256 需要 64 位十六进制字符");
+                    }
+                    p.setSha256(givenSha);
+                    p.setSha256Source(ClientPackage.SHA_MANUAL);
+                } else if (!probe.sha.isEmpty()) {
+                    p.setSha256(probe.sha);
+                    p.setSha256Source(probe.shaSource);
+                }
             } else {
                 p.setVersion(str(body == null ? null : body.get("version")).trim());
             }
             String id = saveWithAutoId(p);
             packages.put(id, p);
             refreshPages();
-            String tip = ClientPackage.TYPE_CLOUD.equals(type) ? "已登记直链客户端：" : "已登记外链客户端：";
+            String tip = ClientPackage.TYPE_JAVA.equals(type) ? "已登记 Java 运行时直链："
+                    : (ClientPackage.TYPE_CLOUD.equals(type) ? "已登记直链客户端：" : "已登记外链客户端：");
             return AjaxResult.success(tip + name, vo(p));
         } catch (Throwable t) {
             return AjaxResult.error("登记失败：" + t.getMessage());
@@ -1402,7 +1485,8 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         if (type.isEmpty() || "all".equals(type)) {
             return "";
         }
-        if (ClientPackage.TYPE_EAGLER.equals(type) || ClientPackage.TYPE_CLOUD.equals(type)) {
+        if (ClientPackage.TYPE_EAGLER.equals(type) || ClientPackage.TYPE_CLOUD.equals(type)
+                || ClientPackage.TYPE_JAVA.equals(type)) {
             return type;
         }
         return "";
@@ -1513,6 +1597,93 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                 throw new IllegalArgumentException("zip 里找不到 mods/ 或 versions/，不像 Minecraft 客户端目录");
             }
             return count;
+        }
+    }
+
+    /**
+     * Java 运行时 zip 校验：必须有 bin/javaw.exe（或 bin/java）与 release，
+     * 且 release 的 JAVA_VERSION 解析出的主版本必须与申报的 javaMajor 一致。
+     * 返回实际读到的 JAVA_VERSION 字符串。
+     */
+    private static String validateJavaZip(File zip, int expectedMajor) throws Exception {
+        try (ZipFile zf = new ZipFile(zip)) {
+            ZipEntry releaseEntry = null;
+            boolean javaBin = false;
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                if (e.isDirectory()) {
+                    continue;
+                }
+                String n = e.getName().replace('\\', '/');
+                if (n.equals("release") || n.endsWith("/release")) {
+                    if (releaseEntry == null) {
+                        releaseEntry = e;
+                    }
+                }
+                if (n.endsWith("/bin/javaw.exe") || n.equals("bin/javaw.exe")
+                        || n.endsWith("/bin/java.exe") || n.equals("bin/java.exe")
+                        || n.endsWith("/bin/java") || n.equals("bin/java")) {
+                    javaBin = true;
+                }
+            }
+            if (!javaBin) {
+                throw new IllegalArgumentException("Java 运行时 zip 内未找到 bin/javaw.exe（或 bin/java），不是完整的 JDK 目录包");
+            }
+            if (releaseEntry == null) {
+                throw new IllegalArgumentException("Java 运行时 zip 内未找到 release 文件，无法核对 JDK 主版本");
+            }
+            StringBuilder sb = new StringBuilder();
+            try (java.io.InputStream in = zf.getInputStream(releaseEntry)) {
+                byte[] buf = new byte[2048];
+                int r;
+                while ((r = in.read(buf)) > 0 && sb.length() < 65536) {
+                    sb.append(new String(buf, 0, r, java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+            String javaVersion = "";
+            for (String line : sb.toString().split("\\n")) {
+                String t = line.trim();
+                if (t.startsWith("JAVA_VERSION=")) {
+                    javaVersion = t.substring("JAVA_VERSION=".length()).trim();
+                    if (javaVersion.startsWith("\"") && javaVersion.endsWith("\"") && javaVersion.length() >= 2) {
+                        javaVersion = javaVersion.substring(1, javaVersion.length() - 1);
+                    }
+                    break;
+                }
+            }
+            int major = parseJavaMajor(javaVersion);
+            if (major <= 0) {
+                throw new IllegalArgumentException("无法从 release 文件的 JAVA_VERSION 解析主版本号");
+            }
+            if (major != expectedMajor) {
+                throw new IllegalArgumentException("zip 内实际 JDK 为 " + javaVersion + "（主版本 " + major
+                        + "），与填写的 Java 主版本 " + expectedMajor + " 不一致，请核对后再上传");
+            }
+            return javaVersion;
+        }
+    }
+
+    /** 解析 JAVA_VERSION：1.8.0_xx → 8，17.0.2 → 17，21 → 21；失败返回 0。 */
+    public static int parseJavaMajor(String javaVersion) {
+        if (javaVersion == null) {
+            return 0;
+        }
+        String v = javaVersion.trim();
+        if (v.startsWith("1.")) {
+            v = v.substring(2);
+        }
+        int dot = 0;
+        while (dot < v.length() && Character.isDigit(v.charAt(dot))) {
+            dot++;
+        }
+        if (dot == 0) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(v.substring(0, dot));
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 
@@ -1697,10 +1868,16 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         final String version;
         final String targetDir;
         final long size;
+        final int javaMajor;
         int nextIndex;
 
         UploadSession(String uploadId, File part, String type, String fileName, String name,
                       String version, String targetDir, long size) {
+            this(uploadId, part, type, fileName, name, version, targetDir, size, 0);
+        }
+
+        UploadSession(String uploadId, File part, String type, String fileName, String name,
+                      String version, String targetDir, long size, int javaMajor) {
             this.uploadId = uploadId;
             this.part = part;
             this.type = type;
@@ -1709,6 +1886,7 @@ public class ClientPackageServiceImpl implements ClientPackageService {
             this.version = version;
             this.targetDir = targetDir;
             this.size = size;
+            this.javaMajor = javaMajor;
         }
     }
 }

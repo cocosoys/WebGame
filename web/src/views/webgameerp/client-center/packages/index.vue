@@ -13,22 +13,26 @@
         <el-button type="primary" icon="el-icon-refresh" size="mini" :loading="loading" @click="getList">刷新</el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button type="success" icon="el-icon-upload2" size="mini" @click="openUpload">上传客户端</el-button>
+        <el-button type="success" icon="el-icon-upload2" size="mini" @click="openUpload">上传制品</el-button>
       </el-col>
-      <el-col :span="6">
+      <el-col :span="8">
         <el-radio-group v-model="activeType" size="mini">
           <el-radio-button label="all">全部</el-radio-button>
           <el-radio-button label="eagler">Eagler</el-radio-button>
           <el-radio-button label="cloud">云游戏</el-radio-button>
+          <el-radio-button label="java">Java 运行时</el-radio-button>
         </el-radio-group>
       </el-col>
     </el-row>
 
     <el-table v-loading="loading" :data="displayRows" size="small">
-      <el-table-column label="类型" align="center" width="110">
+      <el-table-column label="类型" align="center" width="130">
         <template slot-scope="scope">
-          <el-tag :type="scope.row.type === 'eagler' ? 'warning' : 'success'" size="mini">
-            {{ scope.row.type === 'eagler' ? 'Eagler' : '云游戏' }}
+          <el-tag
+            :type="scope.row.type === 'eagler' ? 'warning' : (scope.row.type === 'java' ? 'danger' : 'success')"
+            size="mini"
+          >
+            {{ scope.row.type === 'eagler' ? 'Eagler' : (scope.row.type === 'java' ? ('Java ' + (scope.row.javaMajor || '?')) : '云游戏') }}
           </el-tag>
           <el-tag v-if="scope.row.link" type="primary" size="mini" style="margin-left: 4px">直链</el-tag>
           <el-tag v-else-if="scope.row.source === 'external'" type="info" size="mini" style="margin-left: 4px">外链</el-tag>
@@ -36,7 +40,15 @@
         </template>
       </el-table-column>
       <el-table-column label="名称" align="center" prop="name" min-width="150" show-overflow-tooltip />
-      <el-table-column label="版本" align="center" prop="version" min-width="130" show-overflow-tooltip />
+      <el-table-column label="版本 / 安装目录" align="center" prop="version" min-width="170" show-overflow-tooltip>
+        <template slot-scope="scope">
+          <template v-if="scope.row.type === 'java'">
+            <div>{{ scope.row.version || ('JDK ' + scope.row.javaMajor) }}</div>
+            <div style="font-size: 11px; color: #909399">resources/java/jdk-{{ scope.row.javaMajor }}</div>
+          </template>
+          <span v-else>{{ scope.row.version }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="大小" align="center" width="130">
         <template slot-scope="scope">
           {{ formatSize(scope.row.size) }}
@@ -104,17 +116,18 @@
     </el-table>
 
     <el-dialog
-      title="上传客户端"
+      title="上传制品"
       :visible.sync="uploadVisible"
       width="580px"
       :close-on-click-modal="false"
       @closed="onUploadDialogClosed"
     >
       <el-form label-width="110px" size="small">
-        <el-form-item label="客户端类型">
+        <el-form-item label="制品类型">
           <el-radio-group v-model="form.type" :disabled="uploading" @change="onTypeChange">
             <el-radio-button label="eagler">Eagler 客户端</el-radio-button>
             <el-radio-button label="cloud">云游戏客户端</el-radio-button>
+            <el-radio-button label="java">Java 运行时</el-radio-button>
           </el-radio-group>
           <div class="el-upload__tip">类型保存后不可修改；换类型请重新上传。</div>
         </el-form-item>
@@ -134,7 +147,23 @@
           <div class="el-upload__tip">直链由云机自己下载，不受上传体积限制；首次下载成功后会自动回填 sha256。</div>
         </el-form-item>
 
-        <el-form-item v-if="showFilePicker" label="客户端文件">
+        <el-form-item v-if="form.type === 'java'" label="运行时来源">
+          <el-radio-group v-model="form.javaSource" :disabled="uploading">
+            <el-radio label="file">上传 zip 包</el-radio>
+            <el-radio label="link">公网/内网直链</el-radio>
+          </el-radio-group>
+          <div class="el-upload__tip">
+            zip 内须含 JDK 目录（顶层 jdk-&lt;主版本&gt;/ 或一层包装目录），里面有 release 与 bin/javaw.exe。
+            下发安装到云机 resources/java/jdk-&lt;主版本&gt;。
+          </div>
+        </el-form-item>
+
+        <el-form-item v-if="form.type === 'java'" label="Java 主版本">
+          <el-input-number v-model="form.javaMajor" :min="5" :max="100" :step="1" :disabled="uploading" style="width: 150px" />
+          <div class="el-upload__tip">如 8 / 17 / 21 / 25；上传 zip 时服务端会自动核验 release 的 JAVA_VERSION 与主版本一致。</div>
+        </el-form-item>
+
+        <el-form-item v-if="showFilePicker" :label="form.type === 'java' ? 'JDK zip 包' : '客户端文件'">
           <el-upload
             ref="upload"
             action="#"
@@ -150,12 +179,17 @@
           </el-upload>
         </el-form-item>
 
-        <el-form-item v-if="isExternal" label="直链地址">
+        <el-form-item v-if="isExternal" :label="form.type === 'java' ? 'JDK zip 直链' : '直链地址'">
           <el-input
             v-model="form.externalUrl"
-            :placeholder="form.type === 'cloud' ? 'https://cdn.example.com/minecraft-client.zip' : 'https://example.com/eagler/index.html'"
+            :placeholder="form.type === 'java' ? 'https://example.com/OpenJDK21U.zip' : (form.type === 'cloud' ? 'https://cdn.example.com/minecraft-client.zip' : 'https://example.com/eagler/index.html')"
           />
-          <div class="el-upload__tip">只填一个链接即可：名称、版本号、大小都会自动取；sha256 首次下载后自动回填。</div>
+          <div class="el-upload__tip">只填一个链接即可：名称、大小自动取；sha256 首次下载后会自动回填（也可在下边手填固定）。</div>
+        </el-form-item>
+
+        <el-form-item v-if="form.type === 'java' && form.javaSource === 'link'" label="sha256（可选）">
+          <el-input v-model="form.sha256" placeholder="64 位十六进制；留空则由首次下载自动回填" />
+          <div class="el-upload__tip">强烈建议填写官方 Temurin 等发行页给出的 SHA256，云机下载后会校验防损坏/篡改。</div>
         </el-form-item>
 
         <el-form-item v-if="form.type === 'cloud' && form.cloudSource === 'link'" label="发布源（可选）">
@@ -164,14 +198,17 @@
         </el-form-item>
 
         <el-form-item label="名称">
-          <el-input v-model="form.name" placeholder="例如 1.12.2 整合包 / 1.8.9 Eagler" />
+          <el-input v-model="form.name" :placeholder="form.type === 'java' ? '例如 Temurin JDK 21' : '例如 1.12.2 整合包 / 1.8.9 Eagler'" />
         </el-form-item>
         <el-form-item label="版本">
-          <el-input v-model="form.version" placeholder="留空 = 由上游内容自动派生（直链推荐留空）" />
+          <el-input v-model="form.version" :placeholder="form.type === 'java' ? ('留空默认 JDK ' + form.javaMajor) : '留空 = 由上游内容自动派生（直链推荐留空）'" />
         </el-form-item>
         <el-form-item v-if="form.type === 'cloud'" label="解包目录">
           <el-input v-model="form.targetDir" placeholder="例如 1.12.2-Forge_14.23.5.2864" />
           <div class="el-upload__tip">首次下载后按 zip 实际布局校正；填错也能用。</div>
+        </el-form-item>
+        <el-form-item v-if="form.type === 'java'" label="云机安装位置">
+          <span style="font-size: 12px; color: #606266">&lt;安装根&gt;\resources\java\jdk-{{ form.javaMajor }}</span>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.notes" type="textarea" :rows="2" />
@@ -184,18 +221,25 @@
       <span slot="footer">
         <el-button size="small" :disabled="uploading" @click="uploadVisible = false">取消</el-button>
         <el-button type="primary" size="small" :loading="uploading" @click="startUpload">
-          {{ isExternal ? (form.type === 'cloud' ? '登记直链' : '登记外链') : '开始上传' }}
+          {{ isExternal ? (form.type === 'cloud' || form.type === 'java' ? '登记直链' : '登记外链') : (form.type === 'java' ? '上传 Java 运行时' : '开始上传') }}
         </el-button>
       </span>
     </el-dialog>
 
-    <el-dialog title="编辑客户端包" :visible.sync="editVisible" width="520px">
+    <el-dialog :title="editForm.type === 'java' ? '编辑 Java 运行时' : '编辑客户端包'" :visible.sync="editVisible" width="520px">
       <el-form label-width="110px" size="small">
         <el-form-item label="类型">
-          <el-tag :type="editForm.type === 'eagler' ? 'warning' : 'success'" size="mini">
-            {{ editForm.type === 'eagler' ? 'Eagler' : '云游戏' }}
+          <el-tag :type="editForm.type === 'eagler' ? 'warning' : (editForm.type === 'java' ? 'danger' : 'success')" size="mini">
+            {{ editForm.type === 'eagler' ? 'Eagler' : (editForm.type === 'java' ? 'Java 运行时' : '云游戏') }}
           </el-tag>
           <span class="el-upload__tip">类型不可修改</span>
+        </el-form-item>
+        <el-form-item v-if="editForm.type === 'java'" label="Java 主版本">
+          <el-input-number v-model="editForm.javaMajor" :min="5" :max="100" />
+          <div class="el-upload__tip">修改主版本后落盘位置变为 resources/java/jdk-{{ editForm.javaMajor }}；下发安装时会重新校验目标目录。</div>
+        </el-form-item>
+        <el-form-item v-if="editForm.type === 'java'" label="sha256">
+          <el-input v-model="editForm.sha256" placeholder="64 位十六进制；留空则不强制校验哈希" />
         </el-form-item>
         <el-form-item label="名称"><el-input v-model="editForm.name" /></el-form-item>
         <el-form-item label="版本"><el-input v-model="editForm.version" /></el-form-item>
@@ -265,18 +309,24 @@ export default {
       return this.rows.filter(r => r.type === this.activeType)
     },
     accept() {
-      return this.form.type === 'eagler' ? '.html,.htm,.zip' : '.zip'
+      if (this.form.type === 'eagler') return '.html,.htm,.zip'
+      return '.zip'
     },
     uploadTip() {
+      if (this.form.type === 'java') {
+        return 'JDK 的 .zip 包，顶层为 jdk-' + this.form.javaMajor + '/ 或单层目录，内含 release 与 bin/javaw.exe。'
+      }
       return this.form.type === 'eagler'
         ? '支持单个 .html/.htm，或包含入口的 .zip；zip 会优先识别 index.html。'
         : '整份 .minecraft 的 .zip，根目录或唯一一层子目录含 mods/ 或 versions/。'
     },
     isExternal() {
+      if (this.form.type === 'java') return this.form.javaSource === 'link'
       if (this.form.type === 'cloud') return this.form.cloudSource === 'link'
       return this.form.eaglerSource === 'external'
     },
     showFilePicker() {
+      if (this.form.type === 'java') return this.form.javaSource === 'file'
       if (this.form.type === 'cloud') return this.form.cloudSource === 'file'
       return this.form.eaglerSource === 'file'
     }
@@ -290,6 +340,9 @@ export default {
         type: 'eagler',
         eaglerSource: 'file',
         cloudSource: 'file',
+        javaSource: 'file',
+        javaMajor: 21,
+        sha256: '',
         name: '',
         version: '',
         targetDir: DEFAULT_TARGET,
@@ -324,6 +377,10 @@ export default {
         this.form.eaglerSource = 'file'
         this.form.version = this.form.version || DEFAULT_TARGET
         this.form.targetDir = this.form.targetDir || DEFAULT_TARGET
+      } else if (this.form.type === 'java') {
+        this.form.version = ''
+      } else {
+        this.form.version = ''
       }
       this.$nextTick(() => { if (this.$refs.upload) this.$refs.upload.clearFiles() })
     },
@@ -362,12 +419,24 @@ export default {
         return this.submitExternal()
       }
       if (!this.uploadFile) {
-        this.$message.warning('请选择客户端文件')
+        this.$message.warning(this.form.type === 'java' ? '请选择 JDK zip 文件' : '请选择客户端文件')
         return
       }
       if (this.form.type === 'cloud' && !this.form.targetDir) {
         this.$message.warning('解包目录不能为空')
         return
+      }
+      if (this.form.type === 'java') {
+        if (!/\.zip$/i.test(this.uploadFile.name)) {
+          this.$message.warning('Java 运行时只支持 .zip 压缩包')
+          return
+        }
+        const jm = Number(this.form.javaMajor)
+        if (!Number.isInteger(jm) || jm < 5 || jm > 100) {
+          this.$message.warning('请填写有效的 Java 主版本（如 8 / 17 / 21 / 25）')
+          return
+        }
+        this.form.javaMajor = jm
       }
       this.uploading = true
       this.uploadPercent = 0
@@ -379,6 +448,7 @@ export default {
         size: file.size,
         name: this.form.name,
         version: this.form.version,
+        javaMajor: this.form.type === 'java' ? Number(this.form.javaMajor) : undefined,
         targetDir: this.form.type === 'cloud' ? this.form.targetDir : ''
       }).then(res => {
         const data = res.data || {}
@@ -389,10 +459,10 @@ export default {
         let index = 0
         const next = () => {
           if (index >= total) {
-            this.uploadStatus = '合并并校验…'
-            return finishClientPackageUpload(this.uploadId).then(() => {
+            this.uploadStatus = this.form.type === 'java' ? '合并并核验 JDK release 版本…' : '合并并校验…'
+            return finishClientPackageUpload(this.uploadId).then(res2 => {
               this.uploadId = ''
-              this.$message.success('客户端包已上传')
+              this.$message.success((res2 && res2.msg) || (this.form.type === 'java' ? 'Java 运行时包已上传并核验通过' : '客户端包已上传'))
               this.uploadVisible = false
               this.getList()
             })
@@ -410,27 +480,46 @@ export default {
         }
         return next()
       }).catch(err => {
-        this.$message.error((err && err.message) || '上传失败')
+        const msg = (err && err.message) || '上传失败'
+        if (this.form.type === 'java') {
+          this.$alert(msg, 'Java 运行时上传未通过', { type: 'error' }).catch(() => {})
+        } else {
+          this.$message.error(msg)
+        }
         if (this.uploadId) abortClientPackageUpload(this.uploadId)
+        this.uploadId = ''
       }).finally(() => {
         this.uploading = false
       })
     },
     submitExternal() {
       if (!this.form.externalUrl) {
-        this.$message.warning(this.form.type === 'cloud' ? '请填写直链地址' : '请填写外链地址')
+        this.$message.warning(this.form.type === 'eagler' ? '请填写外链地址' : '请填写直链地址')
         return
       }
+      if (this.form.type === 'java') {
+        const jm = Number(this.form.javaMajor)
+        if (!Number.isInteger(jm) || jm < 5 || jm > 100) {
+          this.$message.warning('Java 运行时直链需填写有效的主版本号（如 8 / 17 / 21 / 25）')
+          return
+        }
+        this.form.javaMajor = jm
+      }
       if (!this.form.name) {
-        // 名称可以留空：服务端会用 URL 末段兜底，这里只是提醒
-        this.$message.warning('请填写名称（或留空，由链接末段自动生成）')
-        return
+        if (this.form.type === 'java') {
+          this.form.name = 'JDK ' + this.form.javaMajor + ' 运行时'
+        } else {
+          this.$message.warning('请填写名称（或留空，由链接末段自动生成）')
+          return
+        }
       }
       this.uploading = true
       registerExternalClientPackage({
         type: this.form.type,
         name: this.form.name,
         version: this.form.version,
+        javaMajor: this.form.type === 'java' ? Number(this.form.javaMajor) : undefined,
+        sha256: this.form.type === 'java' ? (this.form.sha256 || '') : undefined,
         targetDir: this.form.type === 'cloud' ? this.form.targetDir : '',
         externalUrl: this.form.externalUrl,
         feedUrl: this.form.type === 'cloud' ? this.form.feedUrl : '',
@@ -438,9 +527,13 @@ export default {
         enabled: true
       }).then(res => {
         const msg = (res && res.msg) || ''
-        this.$message.success(msg || (this.form.type === 'cloud' ? '直链客户端已登记' : '外链客户端已登记'))
+        this.$message.success(msg || (this.form.type === 'eagler' ? '外链客户端已登记' : '直链已登记'))
         this.uploadVisible = false
         this.getList()
+      }).catch(err => {
+        if (this.form.type === 'java' && err && err.message) {
+          this.$alert(err.message, '登记失败', { type: 'warning' }).catch(() => {})
+        }
       }).finally(() => {
         this.uploading = false
       })
@@ -499,6 +592,8 @@ export default {
         version: row.version,
         targetDir: row.targetDir,
         entryPath: row.entryPath,
+        javaMajor: Number(row.javaMajor) || 21,
+        sha256: row.sha256 || '',
         externalUrl: row.externalUrl || '',
         feedUrl: row.feedUrl || '',
         notes: row.notes || ''
@@ -513,6 +608,10 @@ export default {
         notes: this.editForm.notes
       }
       if (this.editForm.type === 'cloud') payload.targetDir = this.editForm.targetDir
+      if (this.editForm.type === 'java') {
+        payload.javaMajor = Number(this.editForm.javaMajor)
+        payload.sha256 = this.editForm.sha256 || ''
+      }
       if (this.editForm.type === 'eagler' && this.editForm.source !== 'builtin') {
         payload.entryPath = this.editForm.entryPath
       }

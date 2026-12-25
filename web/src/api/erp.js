@@ -230,6 +230,45 @@ export function resetCloudDisplay(clientId) {
   return request({ url: '/erp/cloud-display/reset', method: 'post', params: { clientId } })
 }
 
+/* ================= 云游戏运行参数（服务端权威 Java/启动参数） ================= */
+
+export function listCloudRuntime() {
+  return request({ url: '/erp/cloud-runtime/list', method: 'get' })
+}
+
+export function resolveCloudRuntime(clientId) {
+  return request({ url: '/erp/cloud-runtime/resolve', method: 'get', params: { clientId } })
+}
+
+export function saveCloudRuntime(clientId, payload, restart) {
+  return request({
+    url: '/erp/cloud-runtime/save',
+    method: 'post',
+    params: { clientId, restart: restart ? 'true' : 'false' },
+    data: Object.assign({}, payload, { restart: !!restart })
+  })
+}
+
+export function resetCloudRuntime(clientId) {
+  return request({ url: '/erp/cloud-runtime/reset', method: 'post', data: { clientId } })
+}
+
+export function getCloudRuntimeJava(clientId) {
+  return request({ url: '/erp/cloud-runtime/java', method: 'get', params: { clientId } })
+}
+
+export function deployCloudRuntimeJava(clientId, packageId, force) {
+  return request({
+    url: '/erp/cloud-runtime/java/deploy',
+    method: 'post',
+    data: { clientId, packageId, force: !!force }
+  })
+}
+
+export function getCloudRuntimeJavaStatus(clientId) {
+  return request({ url: '/erp/cloud-runtime/java/status', method: 'get', params: { clientId } })
+}
+
 /* ================= 云机运行参数（cloud-stream stream-config.toml） ================= */
 
 // 返回体里的 data 是云机原样的 JSON 字符串（24 个键的分级描述），调用方自行 JSON.parse。

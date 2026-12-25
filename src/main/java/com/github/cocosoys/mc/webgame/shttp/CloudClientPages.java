@@ -311,14 +311,17 @@ public final class CloudClientPages {
         }
     }
 
-    /** 上传/删除制品后重扫 packages 目录：clients/&lt;id&gt;/ 新目录也要能被 /cloud/client/ 取到。 */    public void refreshClientPackages() {
+    /** 上传/删除制品后重扫 packages 目录：clients/&lt;id&gt;/、java/&lt;id&gt;/ 新目录也要能被 /web/plugins/WebGame/cloud/client/ 取到。 */
+    public void refreshClientPackages() {
         WebPageApi pages = packagePages;
         if (pages == null) {
             return;
         }
         try {
             File dir = new File(plugin.getDataFolder(), "packages");
-            Set<WebRegistry.Entry> entries = pages.registerDirectory(plugin, "/cloud/client", dir, true);
+            // 注意：4 参 registerDirectory 的布尔参数是“直挂根路径（不加 /web/plugins/<plugin> 前缀）”而非“覆盖”，
+            // 这里必须用 3 参重载（与启动时 publishClientPackage 一致），否则 urlOf 生成的下载地址会 404。
+            Set<WebRegistry.Entry> entries = pages.registerDirectory(plugin, "/cloud/client", dir);
             tag(entries);
             refreshClientManifest();
         } catch (Throwable t) {
@@ -1541,18 +1544,19 @@ public final class CloudClientPages {
                 + "function goHome(){location.replace(HOME);}\n"
                 + "function busy(on){mask.style.display=on?'flex':'none';}\n"
                 + "var pr=startProgress(fill,pc),loaded=false,joined=false,readyAt=0,shown=false,liveSet=false,retrying=false;\n"
+                + "var seenRestartSeq=-1,restartNoticeActive=false;\n"
                 + "// 揭开遮罩的三个条件缺一不可：①玩家真的进服（服务端按来源 IP 判定，eagler 冒名不算）"
                 + "②画面通道已载入 ③进服后至少压 MH 秒（服务端下发剩余时间，刷新页面也不会跳步）\n"
                 + "function postScreen(){if(!S){return;}fetch(API+'/cloud/session/screen',{method:'POST',"
                 + "headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:S})}).catch(function(){});}\n"
-                + "function reveal(){if(shown){return;}shown=true;busy(false);pr.finish();paintStage();postScreen();}\n"
-                + "function tickReveal(){if(shown){return;}if(joined&&loaded&&Date.now()>=readyAt){reveal();return;}"
+                + "function reveal(){if(shown||restartNoticeActive){return;}shown=true;busy(false);pr.finish();paintStage();postScreen();}\n"
+                + "function tickReveal(){if(shown){return;}if(!restartNoticeActive&&joined&&loaded&&Date.now()>=readyAt){reveal();return;}"
                 + "setTimeout(tickReveal,250);}\n"
                 + "v.addEventListener('load',function(){loaded=true;paintStage();"
-                + "mt.textContent='画面页已载入，等待玩家进服…';st.textContent='玩家进入游戏后自动揭开画面';});\n"
+                + "if(!restartNoticeActive){mt.textContent='画面页已载入，等待玩家进服…';st.textContent='玩家进入游戏后自动揭开画面';}});\n"
                 + "tickReveal();\n"
                 + "function onJoined(d){\n"
-                + "  if(joined){return;}\n"
+                + "  if(joined||restartNoticeActive){return;}\n"
                 + "  joined=true;\n"
                 + "  var left=(typeof d.revealInMs==='number'&&d.revealInMs>0)?d.revealInMs:0;\n"
                 + "  readyAt=Date.now()+left;\n"
@@ -1560,10 +1564,31 @@ public final class CloudClientPages {
                 + "  mt.textContent='玩家已进服'+(left>0?'，'+Math.ceil(left/1000)+' 秒后揭开画面':'，正在揭开画面')+'…';\n"
                 + "  st.textContent='画面即将呈现';\n"
                 + "}\n"
+                + "// 「保存并重启当前会话」：restartSeq 变化或服务端带 restartNotice 时盖回遮罩；\n"
+                + "// 重进服后服务端清空 restartNotice，这里才恢复正常进服揭开流程。\n"
+                + "function applyRestartState(d){\n"
+                + "  var seq=(typeof d.restartSeq==='number')?d.restartSeq:0;\n"
+                + "  var notice=(typeof d.restartNotice==='string'&&d.restartNotice)?d.restartNotice:'';\n"
+                + "  var bumped=(seenRestartSeq>=0&&seq>seenRestartSeq);\n"
+                + "  seenRestartSeq=seq;\n"
+                + "  if(!restartNoticeActive&&(bumped||notice)){\n"
+                + "    restartNoticeActive=true;joined=false;shown=false;retrying=false;readyAt=0;lastStage='';\n"
+                + "    busy(true);pr=startProgress(fill,pc);tickReveal();\n"
+                + "  }\n"
+                + "  if(!restartNoticeActive){return;}\n"
+                + "  if(notice){\n"
+                + "    mt.textContent=notice;\n"
+                + "    nowEl.textContent='当前：正在重启客户端并应用新运行参数';\n"
+                + "    st.textContent='配置已更新，客户端重启并重新进服后画面会自动恢复';\n"
+                + "    for(var i=0;i<4;i++){if(steps[i]){steps[i].className='step'+(i===1?' active':'');}}\n"
+                + "    return;\n"
+                + "  }\n"
+                + "  if(d.joined===true){restartNoticeActive=false;retrying=false;}\n"
+                + "}\n"
                 + "// 首连失败自动重试：服务端重启了客户端，joined 从 true 回到 false 且 joinRetry>0。\n"
                 + "// 这里必须把已经揭开的遮罩重新盖上 —— 否则玩家盯着的就是那个 Timed out 画面。\n"
                 + "function onJoinRetry(d){\n"
-                + "  if(!d||!(d.joinRetry>0)||d.joined===true||retrying){return;}\n"
+                + "  if(!d||!(d.joinRetry>0)||d.joined===true||retrying||restartNoticeActive){return;}\n"
                 + "  retrying=true;joined=false;shown=false;readyAt=0;\n"
                 + "  busy(true);\n"
                 + "  pr=startProgress(fill,pc);\n"
@@ -1577,12 +1602,12 @@ public final class CloudClientPages {
                 + "  .then(function(r){return r.json();})\n"
                 + "  .then(function(j){\n"
                 + "    var d=(j&&j.data)||{};\n"
-                + "    paintStage(d.stage);\n"
+                + "    applyRestartState(d);\n"
+                + "    if(!restartNoticeActive){paintStage(d.stage);}\n"
                 + "    // 画面地址由服务端在会话状态里下发：会话专属随机前缀 + 令牌放在 URL 片段里\n"
                 + "    // （片段不会出现在请求行/代理日志/Referer）。拿不到 liveUrl 就不设 src。\n"
                 + "    if(!liveSet&&d.state==='running'&&d.liveUrl){liveSet=true;v.src=d.liveUrl;}\n"
-                + "    onJoinRetry(d);\n"
-                + "    if(d.joined===true){onJoined(d);}\n"
+                + "    if(!restartNoticeActive){onJoinRetry(d);if(d.joined===true){onJoined(d);}}\n"
                 + "    if(!S||d.state==='ended'||d.reason==='not-found'){goHome();}\n"
                 + "  }).catch(function(){});\n"
                 + "}\n"

@@ -23,6 +23,7 @@ public class ClientPackage {
 
     public static final String TYPE_EAGLER = "eagler";
     public static final String TYPE_CLOUD = "cloud";
+    public static final String TYPE_JAVA = "java";
 
     public static final String SOURCE_BUILTIN = "builtin";
     public static final String SOURCE_UPLOADED = "uploaded";
@@ -36,9 +37,12 @@ public class ClientPackage {
     /** SOYS 自增数字主键（YAML 根键 / MySQL id），不再使用 eagler-N / cloud-N 业务编号。 */
     @TableId(value = "id", type = IdType.AUTO)
     private Long id;
-    /** eagler / cloud。 */
+    /** eagler / cloud / java（Java 运行时 zip，下发到云机 resources\java\jdk-<javaMajor>）。 */
     @TableField("package_type")
     private String packageType = TYPE_CLOUD;
+    /** Java 运行时制品的主版本号（如 8 / 17 / 21 / 25）；非 java 类型恒为 0。 */
+    @TableField("java_major")
+    private int javaMajor = 0;
     private String name = "";
     private String version = "";
     /** 相对 packages/ 的文件或目录。 */
@@ -121,6 +125,18 @@ public class ClientPackage {
 
     public boolean isCloud() {
         return TYPE_CLOUD.equals(getType());
+    }
+
+    public boolean isJava() {
+        return TYPE_JAVA.equals(getType());
+    }
+
+    public int getJavaMajor() {
+        return javaMajor;
+    }
+
+    public void setJavaMajor(int javaMajor) {
+        this.javaMajor = javaMajor;
     }
 
     public String getName() {
@@ -267,9 +283,9 @@ public class ClientPackage {
         return SOURCE_EXTERNAL.equals(getSource());
     }
 
-    /** 直链云游戏包：制品不在本机，由云机按 {@code externalUrl} 自行下载。 */
+    /** 直链制品（云游戏包或 Java 运行时）：制品不在本机，由云机按 {@code externalUrl} 自行下载。 */
     public boolean isLink() {
-        return isCloud() && isExternal() && !getExternalUrl().isEmpty();
+        return (isCloud() || isJava()) && isExternal() && !getExternalUrl().isEmpty();
     }
 
     /** 是否需要 sha256 才能安全下发（直链首次未回填时是 false）。 */
@@ -306,12 +322,12 @@ public class ClientPackage {
         return "packages/" + getFile();
     }
 
-    /** Web 托管路径（云游戏包可下载；Eagler 包可用于预览）。 */
+    /** Web 托管路径（云游戏包/Java 运行时可直接下载；Eagler 包可用于预览）。 */
     public String getPublicPath() {
         if (isExternal() || getFile().isEmpty()) {
             return "";
         }
-        if (isCloud()) {
+        if (isCloud() || isJava()) {
             return "/cloud/client/" + getFile();
         }
         String entry = getEntryPath();
@@ -325,6 +341,9 @@ public class ClientPackage {
         }
         if (isEagler()) {
             return getStoragePath();
+        }
+        if (isJava()) {
+            return "resources/java/jdk-" + getJavaMajor();
         }
         return getTargetDir();
     }

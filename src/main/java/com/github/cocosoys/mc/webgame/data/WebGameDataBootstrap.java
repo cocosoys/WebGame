@@ -38,7 +38,8 @@ public final class WebGameDataBootstrap {
             "data/cloud-clients.yml",
             "data/client-packages.yml",
             "data/cloud-bindings.yml",
-            "data/cloud-display.yml"
+            "data/cloud-display.yml",
+            "data/cloud-runtime.yml"
     };
 
     private WebGameDataBootstrap() {
@@ -94,6 +95,17 @@ public final class WebGameDataBootstrap {
         if (!hasValidClient) {
             yaml.updateById(builtinClient(builtinPkg.getId()));
         }
+        boolean hasGlobalRuntime = false;
+        for (com.github.cocosoys.mc.webgame.spring.entity.CloudRuntimeProfile r : yaml.select(
+                com.github.cocosoys.mc.webgame.spring.entity.CloudRuntimeProfile.class)) {
+            if (r != null && "*".equals(r.getScope())) {
+                hasGlobalRuntime = true;
+                break;
+            }
+        }
+        if (!hasGlobalRuntime) {
+            yaml.updateById(com.github.cocosoys.mc.webgame.spring.entity.CloudRuntimeProfile.defaults());
+        }
         plugin.getLogger().info("WebGame 数据模式: YAML（" + dataDir.getPath() + "）");
         return new WebGameDataStore(WebGameDataStore.Mode.YAML, yaml);
     }
@@ -127,7 +139,8 @@ public final class WebGameDataBootstrap {
         spec.setSqlRoots(new String[]{"sql"});
         spec.setTableClasses(new Class<?>[]{ClientVersion.class, CloudClient.class, ClientPackage.class,
                 com.github.cocosoys.mc.webgame.spring.entity.CloudBinding.class,
-                com.github.cocosoys.mc.webgame.spring.entity.CloudDisplayProfile.class});
+                com.github.cocosoys.mc.webgame.spring.entity.CloudDisplayProfile.class,
+                com.github.cocosoys.mc.webgame.spring.entity.CloudRuntimeProfile.class});
         spec.setSeedData(Arrays.asList(builtinPackage(), builtinClient("1")));
         DataHandle handle = api.getDataRegistration().register(plugin, spec);
         if (handle == null) {
@@ -435,6 +448,10 @@ public final class WebGameDataBootstrap {
                 "ALTER TABLE `eagler-clients` ADD COLUMN `aliases` TEXT NULL",
                 "ALTER TABLE `eagler-clients` ADD COLUMN `name` VARCHAR(255) NULL",
                 "ALTER TABLE `cloud-clients` ADD COLUMN `package_id` BIGINT NULL",
+                "ALTER TABLE `client-packages` ADD COLUMN `java_major` INT NOT NULL DEFAULT 0",
+                "ALTER TABLE `cloud-runtime` MODIFY COLUMN `jvm_args` TEXT NULL",
+                "ALTER TABLE `cloud-runtime` MODIFY COLUMN `game_args` TEXT NULL",
+                "ALTER TABLE `cloud-runtime` MODIFY COLUMN `options_extra` TEXT NULL",
                 // 历史版本曾增加 route_id；现在 id 即路由，启动时清理旧列。
                 "ALTER TABLE `eagler-clients` DROP COLUMN `route_id`"
         };
