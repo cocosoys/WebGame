@@ -1694,6 +1694,14 @@ public final class CloudPlayService {
             if (s == null || s.joined || !isCloudAddress(s, ip)) {
                 continue;
             }
+            // 「保存并重启」期间旧客户端可能仍在在线表里残留（连接尚未超时断开），
+            // 巡检只看 !s.joined，若把残留的旧 soys 当成新客户端进服，会提前 markJoined
+            // 清掉 restartNotice 并揭开遮罩。restartNotice 未过期期间只信 PlayerJoinEvent
+            // 事件路径（onPlayerJoin）上报的真实新进服。
+            if (s.restartNotice != null && !s.restartNotice.isEmpty()
+                    && System.currentTimeMillis() < s.restartNoticeUntil) {
+                continue;
+            }
             LOG.info("[进服审计] 巡检补记：" + p.getName() + " 来源 " + ip
                     + " 与会话 " + s.sessionId + " 的云机地址一致");
             markJoined(s, p.getName(), ip, brandOf(p.getName()), "巡检");
