@@ -1138,12 +1138,12 @@ public class CloudClientServiceImpl implements CloudClientService {
         return tls.reachable ? tls : r;
     }
 
-    /** 是否跳过证书校验（{@code cloud.probe.trust-all}，默认 false，只对自签内网机器开）。 */
+    /** 是否跳过证书校验（{@code cloud.probe.trust-all}，默认 true：云机自签证书 SAN 不含内网 IP）。 */
     private boolean trustAllCerts() {
         try {
-            return plugin.getConfig().getBoolean("cloud.probe.trust-all", false);
+            return plugin.getConfig().getBoolean("cloud.probe.trust-all", true);
         } catch (Throwable t) {
-            return false;
+            return true;
         }
     }
 

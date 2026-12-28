@@ -75,7 +75,7 @@
           </el-form-item>
           <el-form-item label="跳过证书校验">
             <el-switch v-model="model.cloud.probe['trust-all']" />
-            <div class="hint">true = 跳过证书链与主机名校验；仅用于无法导入证书的老内网机器，会放弃探测侧身份保证。</div>
+            <div class="hint">默认开：云机自签证书的 SAN 不含内网 IP，严格校验下首次绑定/探针会失败；云机上报证书后探针会自动改为按证书指纹 pin。</div>
           </el-form-item>
           <el-form-item label="独立信任库">
             <el-input v-model="model.cloud.probe['trust-store']" placeholder="trust-cloud.jks（留空 = JVM 默认信任库）" style="width: 320px" />
@@ -196,7 +196,7 @@ export default {
         '探测周期（秒）': 'cloud.heartbeat-seconds：每轮请求登记设备 GET /api/v1/health 的周期。',
         '离线阈值（秒）': 'cloud.ttl-seconds：最近一次成功探测超过该时长才判离线，默认 3 个周期。',
         '探测超时（毫秒）': 'cloud.probe-timeout-ms：单次探测连接/读取超时，范围 500–15000。',
-        '跳过证书校验': 'cloud.probe.trust-all：true = 跳过证书链与主机名校验，仅用于无法导入证书的老内网机器。',
+        '跳过证书校验': 'cloud.probe.trust-all：默认 true = 跳过证书链与主机名校验（云机逐机自签证书 SAN 不含内网 IP）；false = 严格校验并改用独立信任库。',
         '独立信任库': 'cloud.probe.trust-store：只用于 WebGame → cloud-stream 探针/控制指令；相对路径按服务端根目录解析。',
         '信任库密码': 'cloud.probe.trust-store-password：独立信任库密码；文件变化后下一轮自动重载。',
         '信任库类型': 'cloud.probe.trust-store-type：JKS / PKCS12，默认 JKS。',
@@ -266,7 +266,7 @@ export default {
       setDefault(cloud, 'session-agent-port', 8090)
 
       const probe = ensure(cloud, 'probe')
-      setDefault(probe, 'trust-all', false)
+      setDefault(probe, 'trust-all', true)
       setDefault(probe, 'trust-store', '')
       setDefault(probe, 'trust-store-password', '')
       setDefault(probe, 'trust-store-type', 'JKS')

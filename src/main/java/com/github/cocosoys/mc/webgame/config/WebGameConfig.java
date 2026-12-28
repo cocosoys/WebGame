@@ -44,13 +44,78 @@ public final class WebGameConfig {
         this.maxConnectionsPerDevice = Math.max(1, c.getInt("tunnel.max-connections-per-device", 2));
     }
 
-    /** 对外展示地址：优先 server-ip；未配置或监听全部网卡时回退 127.0.0.1。 */
+    /**
+     * 对外展示地址：优先 server.properties 的 server-ip；未配置或监听全部网卡时，
+     * 自动挑本机一个非回环 IPv4（如 192.168.59.129），不再直接回退 127.0.0.1。
+     *
+     * <p>为什么不直接 127.0.0.1：绑定回调（云机 → {@code http://<本机>:<port>}）、
+     * 进服目标（云机客户端该连哪个 host）和页面地址都取自这里；落成 127.0.0.1 时
+     * 管理员首次绑定会"发出去了却回不来"，看起来像插件坏了。</p>
+     */
     public String getPublicHost() {
         String ip = plugin.getServer().getIp();
-        if (ip == null || ip.trim().isEmpty() || "0.0.0.0".equals(ip.trim())) {
-            return "127.0.0.1";
+        if (ip != null) {
+            ip = ip.trim();
+            if (!ip.isEmpty() && !"0.0.0.0".equals(ip) && !"::".equals(ip)) {
+                return ip;
+            }
         }
-        return ip.trim();
+        String detected = detectLanIpv4();
+        return detected.isEmpty() ? "127.0.0.1" : detected;
+    }
+
+    /**
+     * 探测本机可供局域网访问的 IPv4：
+     * 1) 先让系统按路由挑主出口源地址（UDP connect 只选路不发包，最接近"别人从外面怎么找我"）；
+     * 2) 取不到就枚举网卡，优先私有地址（site-local），排除回环/链路本地/未启用网卡；
+     * 3) 都没有才返回空串，由调用方回退 127.0.0.1。
+     */
+    static String detectLanIpv4() {
+        try (java.net.DatagramSocket sock = new java.net.DatagramSocket()) {
+            sock.connect(java.net.InetAddress.getByAddress(
+                    new byte[]{10, (byte) 255, (byte) 255, (byte) 255}), 1);
+            java.net.InetAddress local = sock.getLocalAddress();
+            if (local instanceof java.net.Inet4Address
+                    && !local.isLoopbackAddress() && !local.isAnyLocalAddress()
+                    && !local.isLinkLocalAddress()) {
+                return local.getHostAddress();
+            }
+        } catch (Throwable ignored) {
+            // 无路由/无网络：走网卡枚举
+        }
+        String other = "";
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> nics =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (nics != null && nics.hasMoreElements()) {
+                java.net.NetworkInterface nic = nics.nextElement();
+                try {
+                    if (!nic.isUp() || nic.isLoopback()) {
+                        continue;
+                    }
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                java.util.Enumeration<java.net.InetAddress> addrs = nic.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress addr = addrs.nextElement();
+                    if (!(addr instanceof java.net.Inet4Address)
+                            || addr.isLoopbackAddress() || addr.isAnyLocalAddress()
+                            || addr.isLinkLocalAddress()) {
+                        continue;
+                    }
+                    if (addr.isSiteLocalAddress()) {
+                        return addr.getHostAddress();
+                    }
+                    if (other.isEmpty()) {
+                        other = addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // 网卡枚举失败：回退 127.0.0.1
+        }
+        return other;
     }
 
     /** 对外端口固定跟随 server.properties 的 server-port。 */
@@ -63,7 +128,9 @@ public final class WebGameConfig {
      * {@code https://game.example.com}、{@code https://25574-xxxx.e2b.app}。
      *
      * <p>用于"对外域名与内网监听不一致"的场景（反代、CDN、云沙箱）。留空即回退
-     * {@code server-ip:server-port}，与旧版行为一致——所以直连/内网机器不用填任何东西。</p>
+     * {@code server-ip:server-port}；server-ip 未填（监听全部网卡）时自动探测本机
+     * 内网 IPv4（见 {@link #getPublicHost()}），都取不到才兜底 127.0.0.1——
+     * 所以直连/内网机器不用填任何东西。</p>
      */
     public String getPublicBase() {
         String raw = plugin.getConfig().getString("tunnel.public-base", "");

@@ -468,12 +468,12 @@ public class CloudBindingServiceImpl implements CloudBindingService {
 
     // ===== 内部 =====
 
-    /** 与健康探针、重启共用同一套 TLS 策略：独立 truststore 优先，trust-all 只给自签内网机。 */
+    /** 与健康探针、重启共用同一套 TLS 策略：默认 trust-all=true（云机自签证书 SAN 不含内网 IP）。 */
     private boolean trustAllCerts() {
         try {
-            return plugin.getConfig().getBoolean("cloud.probe.trust-all", false);
+            return plugin.getConfig().getBoolean("cloud.probe.trust-all", true);
         } catch (Throwable t) {
-            return false;
+            return true;
         }
     }
 
