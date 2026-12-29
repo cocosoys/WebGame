@@ -186,14 +186,6 @@
       <el-table-column label="操作" align="center" width="380">
         <template slot-scope="scope">
           <el-button
-            v-if="scope.row.source === 'url'"
-            type="text"
-            size="mini"
-            :loading="progressId === scope.row.id"
-            :disabled="!scope.row.address"
-            @click="handleProgress(scope.row)"
-          >刷新进度</el-button>
-          <el-button
             type="text"
             size="mini"
             :loading="refreshingId === scope.row.id"
@@ -860,7 +852,6 @@ export default {
       allowSelectSaving: false,
       refreshingAll: false,
       refreshingId: '',
-      progressId: '',
       pushingId: '',
       scope: 'all',
       scopes: [],
@@ -1777,20 +1768,6 @@ export default {
         this.pushingId = ''
       })
     },
-    // 主动拉一次云机下载进度（推送不可达时兜底）
-    handleProgress(row) {
-      if (!row.address) {
-        this.$message.error('该条目未配置设备地址（ip:port）')
-        return
-      }
-      this.progressId = String(row.id)
-      refreshCloudClientProgress(row.id).then(res => {
-        this.$modal.msgSuccess((res && res.msg) || '已刷新进度')
-        this.getList()
-      }).catch(() => {}).finally(() => {
-        this.progressId = ''
-      })
-    },
     progressStatus(phase) {
       if (phase === 'done') return 'success'
       if (phase === 'failed') return 'exception'
@@ -1825,7 +1802,16 @@ export default {
       }
       this.refreshingId = String(row.id)
       refreshCloudClient(row.id).then(res => {
-        this.$modal.msgSuccess(res.msg || '刷新完成')
+        const msg = (res && res.msg) || '刷新完成'
+        if (row.source !== 'url') {
+          return msg
+        }
+        // 原「刷新进度」并入「刷新」：远端包条目顺带拉一次云机下载进度。
+        return refreshCloudClientProgress(row.id)
+          .then(pr => msg + ((pr && pr.msg) ? '，' + pr.msg : ''))
+          .catch(() => msg)
+      }).then(msg => {
+        this.$modal.msgSuccess(msg)
         this.getList()
       }).catch(() => {
       }).finally(() => {

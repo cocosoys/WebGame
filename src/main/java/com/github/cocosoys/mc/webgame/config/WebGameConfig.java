@@ -145,7 +145,8 @@ public final class WebGameConfig {
      */
     public String getPublicOrigin(int serverPort) {
         String raw = getPublicBase();
-        String fallback = "http://" + getPublicHost() + ":" + serverPort;
+        String fallbackScheme = soysHttpsRequired() ? "https" : "http";
+        String fallback = fallbackScheme + "://" + getPublicHost() + ":" + serverPort;
         if (raw.isEmpty()) {
             return fallback;
         }
@@ -180,6 +181,51 @@ public final class WebGameConfig {
         }
         boolean defaultPort = (tls && port == 443) || (!tls && port == 80);
         return lower + "://" + host + (defaultPort ? "" : ":" + port);
+    }
+
+    /**
+     * 未填 {@code tunnel.public-base} 时，对外协议跟随 SOYS 网关的 TLS 策略：
+     * 同端口 TLS（{@code gateway/https.yml} enabled）且强制 HTTPS（{@code gateway/policies/tls.yml}
+     * enabled）开启时，明文 HTTP 会被网关回 426 Upgrade Required，这里必须回退到 https，
+     * 否则绑定回调与配置拉取都会撞 426（云机 {@code binding.rs} 据此走 TLS 客户端）。
+     */
+    private boolean soysHttpsRequired() {
+        try {
+            java.io.File dataFolder = plugin.getDataFolder();
+            if (dataFolder == null || dataFolder.getParentFile() == null) {
+                return false;
+            }
+            java.io.File gateway = new java.io.File(dataFolder.getParentFile(), "SOYSHTTPOverMC/gateway");
+            return yamlEnabled(new java.io.File(gateway, "https.yml"))
+                    && yamlEnabled(new java.io.File(gateway, "policies/tls.yml"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 读取网关 yml 顶层 enabled 布尔值；文件缺失或解析失败一律按 false。 */
+    private static boolean yamlEnabled(java.io.File file) {
+        if (file == null || !file.isFile()) {
+            return false;
+        }
+        try {
+            for (String line : java.nio.file.Files.readAllLines(
+                    file.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                String s = line.trim();
+                if (s.isEmpty() || s.startsWith("#")) {
+                    continue;
+                }
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("^enabled\\s*:\\s*([^#\\s]+)")
+                        .matcher(s);
+                if (m.find()) {
+                    return "true".equalsIgnoreCase(m.group(1));
+                }
+            }
+        } catch (Throwable ignored) {
+            // 读不到按未启用处理
+        }
+        return false;
     }
 
     /** 对外 WS 地址：scheme 随 public-base 走（https→wss），留空则沿用 http→ws。 */

@@ -238,7 +238,7 @@ public class CloudBindingServiceImpl implements CloudBindingService {
     /**
      * 控制通道的 scheme 兜底。
      *
-     * <p>台账里的地址是云机自己报上来的（{@code binding.rs} 只接受 http://），但云机实际
+     * <p>台账里的地址是云机自己报上来的（{@code binding.rs} 支持 http:// 与 https://），但云机实际
      * 监听的端口可能是 https（tls 设备）。"明文打到 TLS 端口"只会得到 TCP RST / Connection reset，
      * 所以原 scheme 失败后立刻换另一个 scheme 再试一次，而不是让运维去猜。
      */
@@ -279,9 +279,8 @@ public class CloudBindingServiceImpl implements CloudBindingService {
                 return AjaxResult.error(400, "云机地址不合法（形如 http://host:port）：" + address);
             }
             // 游戏服自己报给云机的地址：优先 tunnel.public-base，留空回退 server-ip。
-            // 云机侧 binding.rs 的 normalize 只收 http://（明文是刻意选择：口令会走这条
-            // 通道回来的反方向，https 静默降级比报错更糟），所以这里提前拦一次，
-            // 让运维看到"为什么 ERP 里填完没反应"，而不是去翻云机日志。
+            // 支持 http:// 与 https://（SOYS 网关强制 TLS 时对外地址是 https，云机侧
+            // binding.rs 已支持 TLS 客户端并对自签证书宽容；不再只认明文 http）。
             String server;
             try {
                 server = plugin.getWebGameConfig()
@@ -292,10 +291,10 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             if (server == null || server.trim().isEmpty()) {
                 return AjaxResult.error("本服对外地址为空，无法完成绑定");
             }
-            if (!server.startsWith("http://")) {
+            if (!server.startsWith("http://") && !server.startsWith("https://")) {
                 return AjaxResult.error(
-                        "本服对外地址是 " + server + "，而云机的绑定只接受 http://："
-                                + "请把 tunnel.public-base 配成 http 地址（或直接填内网 ip:port）后重试");
+                        "本服对外地址是 " + server + "，只支持 http:// 或 https://："
+                                + "请检查 tunnel.public-base 配置后重试");
             }
             String body = "{\"server\":\"" + Json.escapeFull(server) + "\",\"name\":\""
                     + Json.escapeFull(serverName()) + "\"}";
@@ -384,7 +383,8 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             String note = "配置已保存（云机下次拉取生效）";
             try {
                 String server = plugin.getWebGameConfig().getPublicOrigin(plugin.getServer().getPort());
-                if (server != null && server.startsWith("http://")) {
+                if (server != null
+                        && (server.startsWith("http://") || server.startsWith("https://"))) {
                     String pushBody = "{\"server\":\"" + Json.escapeFull(server) + "\",\"name\":\""
                             + Json.escapeFull(serverName()) + "\"}";
                     CloudControlClient.Result pushed = CloudControlClient.control(
@@ -393,7 +393,7 @@ public class CloudBindingServiceImpl implements CloudBindingService {
                             ? "配置已下发云机，重启云机后生效"
                             : "配置已保存；推送云机失败（" + pushed.error + "），云机重建绑定时再拉";
                 } else {
-                    note = "配置已保存；本服对外地址不是 http://，无法主动推送云机";
+                    note = "配置已保存；本服对外地址不是 http(s)://，无法主动推送云机";
                 }
             } catch (Throwable pushError) {
                 LOG.warning("配置推送云机失败：" + target.getAddress() + " -> " + pushError.getMessage());
