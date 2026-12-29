@@ -335,7 +335,7 @@ public class CloudRuntimeServiceImpl implements CloudRuntimeService {
             return AjaxResult.error("未找到云机：" + clientId);
         }
         try {
-            String resp = transport.request(endpointOf(c), "/runtime/java", "GET", null, c.getCloudKey(), 10_000L);
+            String resp = transport.request(endpointOf(c), "/runtime/java", "GET", null, c.getCloudKey(), 8_000L);
             Map<String, Object> m = Json.parseObject(resp);
             if (m == null || !Boolean.TRUE.equals(m.get("ok"))) {
                 Map<String, Object> data = new LinkedHashMap<String, Object>();
@@ -385,7 +385,10 @@ public class CloudRuntimeServiceImpl implements CloudRuntimeService {
                 + ",\"sha256\":\"" + Json.escapeFull(sha) + "\""
                 + ",\"force\":" + force + "}";
         try {
-            String resp = transport.request(endpointOf(c), "/runtime/redeploy", "POST", json, c.getCloudKey(), 30_000L);
+            // agent 的 /runtime/redeploy 只负责入队并立即回 202；正常情况下毫秒级返回。
+            // 内部超时必须短于前端请求超时（20s），这样 agent 无响应时能把具体原因返回给页面，
+            // 而不是让 axios 先超时显示笼统的「系统接口请求超时」。
+            String resp = transport.request(endpointOf(c), "/runtime/redeploy", "POST", json, c.getCloudKey(), 8_000L);
             Map<String, Object> m = Json.parseObject(resp);
             if (m == null || !Boolean.TRUE.equals(m.get("ok"))) {
                 return AjaxResult.error("下发 Java 运行时失败：" + agentError(m, resp));
@@ -407,7 +410,7 @@ public class CloudRuntimeServiceImpl implements CloudRuntimeService {
             return AjaxResult.error("未找到云机：" + clientId);
         }
         try {
-            String resp = transport.request(endpointOf(c), "/runtime/redeploy-status", "GET", null, c.getCloudKey(), 10_000L);
+            String resp = transport.request(endpointOf(c), "/runtime/redeploy-status", "GET", null, c.getCloudKey(), 8_000L);
             Map<String, Object> m = Json.parseObject(resp);
             if (m == null || !Boolean.TRUE.equals(m.get("ok"))) {
                 return AjaxResult.error("查询下发进度失败：" + agentError(m, resp));

@@ -254,19 +254,22 @@ export function resetCloudRuntime(clientId) {
 }
 
 export function getCloudRuntimeJava(clientId) {
-  return request({ url: '/erp/cloud-runtime/java', method: 'get', params: { clientId } })
+  // 后端访问云机 agent 的内部超时为 8s；这里留足余量，避免前端 10s 默认超时先到，
+  // 把后端本可返回的具体错误吞成笼统的「系统接口请求超时」。
+  return request({ url: '/erp/cloud-runtime/java', method: 'get', params: { clientId }, timeout: 15000 })
 }
 
 export function deployCloudRuntimeJava(clientId, packageId, force) {
   return request({
     url: '/erp/cloud-runtime/java/deploy',
     method: 'post',
-    data: { clientId, packageId, force: !!force }
+    data: { clientId, packageId, force: !!force },
+    timeout: 20000
   })
 }
 
 export function getCloudRuntimeJavaStatus(clientId) {
-  return request({ url: '/erp/cloud-runtime/java/status', method: 'get', params: { clientId } })
+  return request({ url: '/erp/cloud-runtime/java/status', method: 'get', params: { clientId }, timeout: 15000 })
 }
 
 /* ================= 云机运行参数（cloud-stream stream-config.toml） ================= */
