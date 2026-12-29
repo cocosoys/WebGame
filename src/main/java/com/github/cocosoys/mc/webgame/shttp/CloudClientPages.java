@@ -18,6 +18,10 @@ import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import static com.github.cocosoys.mc.webgame.shttp.PageHtml.escape;
+import static com.github.cocosoys.mc.webgame.shttp.PageHtml.js;
+import static com.github.cocosoys.mc.webgame.shttp.PageHtml.urlEncode;
+
 /**
  * 云游戏客户端页面热登记。
  *
@@ -862,18 +866,11 @@ public final class CloudClientPages {
     }
 
     private void tag(Set<WebRegistry.Entry> entries) {
-        if (entries == null) {
-            return;
-        }
-        for (WebRegistry.Entry e : entries) {
-            tag(e);
-        }
+        PageTags.tag(entries, TAG);
     }
 
     private void tag(WebRegistry.Entry entry) {
-        if (entry != null && entry.tags != null && !entry.tags.contains(TAG)) {
-            entry.tags.add(TAG);
-        }
+        PageTags.tag(entry, TAG);
     }
 
     private String defaultEntry(String id) {
@@ -1681,30 +1678,5 @@ public final class CloudClientPages {
                 + "p=P.initPct;paint();setTimeout(creep,gap());})();"
                 + "return{finish:function(){stop=true;p=100;paint();},stop:function(){stop=true;},"
                 + "atInit:function(){return p>=P.initPct;}};}\n";
-    }
-
-    private static String escape(String s) {
-        if (s == null) {
-            return "";
-        }
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                .replace("\"", "&quot;").replace("'", "&#39;");
-    }
-
-    /** JS 字符串字面量（仅用于内联跳转，路径不含引号/反斜杠）。 */
-    private static String js(String s) {
-        if (s == null) {
-            return "\"\"";
-        }
-        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
-    }
-
-    /** URL 查询参数编码（UTF-8）。 */
-    private static String urlEncode(String s) {
-        try {
-            return java.net.URLEncoder.encode(s == null ? "" : s, "UTF-8");
-        } catch (Throwable t) {
-            return "";
-        }
     }
 }

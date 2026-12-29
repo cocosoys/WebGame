@@ -38,6 +38,11 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
+import static com.github.cocosoys.mc.webgame.cloud.Values.str;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toBool;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toInt;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toLong;
+
 /**
  * 统一客户端制品库实现。
  *
@@ -1782,49 +1787,6 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         if (!f.delete()) {
             f.deleteOnExit();
         }
-    }
-
-    private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o);
-    }
-
-    private static int toInt(Object o, int def) {
-        try {
-            if (o instanceof Number) {
-                return ((Number) o).intValue();
-            }
-            return Integer.parseInt(String.valueOf(o).trim());
-        } catch (Throwable ignored) {
-            return def;
-        }
-    }
-
-    private static long toLong(Object o, long def) {
-        try {
-            if (o instanceof Number) {
-                return ((Number) o).longValue();
-            }
-            return Long.parseLong(String.valueOf(o).trim());
-        } catch (Throwable ignored) {
-            return def;
-        }
-    }
-
-    private static boolean toBool(Object o, boolean def) {
-        if (o instanceof Boolean) {
-            return (Boolean) o;
-        }
-        if (o == null) {
-            return def;
-        }
-        String s = String.valueOf(o).trim();
-        if ("true".equalsIgnoreCase(s) || "1".equals(s)) {
-            return true;
-        }
-        if ("false".equalsIgnoreCase(s) || "0".equals(s)) {
-            return false;
-        }
-        return def;
     }
 
     private static boolean isZip(String fileName) {

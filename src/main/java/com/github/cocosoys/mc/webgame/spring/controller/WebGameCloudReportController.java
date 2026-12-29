@@ -10,6 +10,7 @@ import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestMapping;
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
 import com.github.cocosoys.mc.soyshttpovermc.web.ApiRequestContext;
 import com.github.cocosoys.mc.webgame.WebGame;
+import com.github.cocosoys.mc.webgame.cloud.Json;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import org.bukkit.configuration.file.FileConfiguration;
 
@@ -45,7 +46,7 @@ import java.util.regex.Pattern;
 public class WebGameCloudReportController {
 
     /** 上报时的共享密钥头（与 stream-server 的 conf.auth_token 同值）。 */
-    public static final String HEADER_CLOUD_KEY = "X-Cloud-Key";
+    public static final String HEADER_CLOUD_KEY = CloudRequestHeaders.HEADER_CLOUD_KEY;
 
     /** 与 {@code CloudPlayService} 的玩家名校验保持一致（自动进服不能用非法名）。 */
     private static final Pattern PLAYER_RE = Pattern.compile("^[A-Za-z0-9_]{3,16}$");
@@ -70,7 +71,7 @@ public class WebGameCloudReportController {
                 payload.put("ip", ctx.getIp());
             }
         }
-        return cloudClientService.report(headerCloudKey(), payload);
+        return cloudClientService.report(CloudRequestHeaders.cloudKey(), payload);
     }
 
     /**
@@ -153,7 +154,7 @@ public class WebGameCloudReportController {
         if (play == null) {
             return AjaxResult.error("云游戏会话服务未就绪");
         }
-        String key = headerCloudKey();
+        String key = CloudRequestHeaders.cloudKey();
         return play.onRemoteProgress(clientId, key, toJson(payload));
     }
 
@@ -175,34 +176,9 @@ public class WebGameCloudReportController {
             if (v instanceof Number) {
                 sb.append(v);
             } else {
-                sb.append('"').append(escape(String.valueOf(v))).append('"');
+                sb.append('"').append(Json.escapeFull(String.valueOf(v))).append('"');
             }
         }
         return sb.append('}').toString();
-    }
-
-    private static String escape(String s) {
-        return s.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
-
-    private String headerCloudKey() {
-        ApiRequestContext ctx = ApiRequestContext.current();
-        if (ctx == null) {
-            return "";
-        }
-        Map<String, String> headers = ctx.getHeaders();
-        if (headers == null || headers.isEmpty()) {
-            return "";
-        }
-        String direct = headers.get(HEADER_CLOUD_KEY);
-        if (direct != null) {
-            return direct.trim();
-        }
-        for (Map.Entry<String, String> e : headers.entrySet()) {
-            if (e.getKey() != null && HEADER_CLOUD_KEY.equalsIgnoreCase(e.getKey().trim())) {
-                return e.getValue() == null ? "" : e.getValue().trim();
-            }
-        }
-        return "";
     }
 }

@@ -3,6 +3,10 @@ package com.github.cocosoys.mc.webgame.cloud.dto;
 import java.util.Collections;
 import java.util.Map;
 
+import static com.github.cocosoys.mc.webgame.cloud.Values.str;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toBool;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toInt;
+
 /**
  * {@code device.report} v1：云游戏设备 → 平台的启动上报。
  *
@@ -139,38 +143,5 @@ public final class DeviceReport {
 
     private static Object firstNonNull(Object a, Object b) {
         return a != null ? a : b;
-    }
-
-    private static Boolean toBool(Object o) {
-        if (o instanceof Boolean) {
-            return (Boolean) o;
-        }
-        if (o != null) {
-            String s = String.valueOf(o).trim();
-            if ("true".equalsIgnoreCase(s)) {
-                return Boolean.TRUE;
-            }
-            if ("false".equalsIgnoreCase(s)) {
-                return Boolean.FALSE;
-            }
-        }
-        return null;
-    }
-
-    private static int toInt(Object o, int fallback) {
-        if (o instanceof Number) {
-            return ((Number) o).intValue();
-        }
-        if (o != null) {
-            try {
-                return Integer.parseInt(String.valueOf(o).trim());
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return fallback;
-    }
-
-    private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o);
     }
 }

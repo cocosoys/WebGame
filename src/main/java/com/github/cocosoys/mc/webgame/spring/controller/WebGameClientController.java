@@ -73,14 +73,9 @@ public class WebGameClientController {
     @PostMapping("/order")
     public AjaxResult order(@RequestBody Map<String, Object> body) {
         Object ids = body == null ? null : body.get("ids");
-        if (!(ids instanceof List)) {
+        List<String> list = com.github.cocosoys.mc.webgame.cloud.Values.idList(ids);
+        if (list == null) {
             return AjaxResult.error("缺少排序列表");
-        }
-        List<String> list = new ArrayList<>();
-        for (Object o : (List<?>) ids) {
-            if (o != null) {
-                list.add(String.valueOf(o));
-            }
         }
         return clientService.reorder(list);
     }

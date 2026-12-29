@@ -14,6 +14,8 @@ import com.github.cocosoys.mc.webgame.spring.service.CloudDisplayService;
 import java.util.HashMap;
 import java.util.Map;
 
+import static com.github.cocosoys.mc.webgame.cloud.Values.toInt;
+
 /**
  * ERP 管理面 —— 云游戏显示参数。路径：/api/plugins/WebGame/erp/cloud-display/*。
  *
@@ -90,19 +92,5 @@ public class WebGameCloudDisplayController {
     @PostMapping("/reset")
     public AjaxResult reset(@RequestParam(name = "clientId", required = true) String clientId) {
         return displayService.reset(clientId);
-    }
-
-    private static int toInt(Object raw, int fallback) {
-        if (raw == null) {
-            return fallback;
-        }
-        if (raw instanceof Number) {
-            return ((Number) raw).intValue();
-        }
-        try {
-            return Integer.parseInt(String.valueOf(raw).trim());
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
     }
 }

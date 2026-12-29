@@ -4,9 +4,10 @@ import com.dlz.db.annotation.IdType;
 import com.dlz.db.annotation.TableField;
 import com.dlz.db.annotation.TableId;
 import com.dlz.db.annotation.TableName;
+import com.github.cocosoys.mc.webgame.cloud.Ordering;
 
 @TableName("cloud-clients")
-public class CloudClient {
+public class CloudClient implements Ordering.Orderable {
 
     public static final String SOURCE_URL = "url";
     public static final String SOURCE_LOCAL = "local";

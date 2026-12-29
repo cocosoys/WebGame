@@ -2,6 +2,7 @@ package com.github.cocosoys.mc.webgame.spring.impl;
 
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
 import com.github.cocosoys.mc.webgame.WebGame;
+import com.github.cocosoys.mc.webgame.cloud.Ordering;
 import com.github.cocosoys.mc.webgame.config.WebGameConfig;
 import com.github.cocosoys.mc.webgame.data.WebGameDataStore;
 import com.github.cocosoys.mc.webgame.shttp.CloudClientPages;
@@ -10,6 +11,7 @@ import com.github.cocosoys.mc.webgame.spring.entity.vo.CloudClientVo;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import com.github.cocosoys.mc.webgame.spring.support.CloudClientProbe;
 import com.github.cocosoys.mc.webgame.spring.support.CloudPinnedCert;
+import com.github.cocosoys.mc.webgame.spring.support.CloudTlsConfig;
 import org.bukkit.Bukkit;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -31,6 +33,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+
+import static com.github.cocosoys.mc.webgame.cloud.Values.str;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toBool;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toInt;
 
 /**
  * 云游戏客户端管理实现。
@@ -360,21 +366,7 @@ public class CloudClientServiceImpl implements CloudClientService {
             if (ids == null || ids.isEmpty()) {
                 return AjaxResult.error("排序列表不能为空");
             }
-            List<String> applied = new ArrayList<>();
-            int next = 0;
-            for (String id : ids) {
-                CloudClient c = id == null ? null : clients.get(id);
-                if (c == null || applied.contains(id)) {
-                    continue;
-                }
-                c.setOrder(next++);
-                applied.add(id);
-            }
-            for (CloudClient c : versions()) {
-                if (!applied.contains(c.getId())) {
-                    c.setOrder(next++);
-                }
-            }
+            Ordering.applyReorder(ids, clients, versions());
             save();
             publishPages();
             Map<String, Object> data = new HashMap<>();
@@ -473,27 +465,8 @@ public class CloudClientServiceImpl implements CloudClientService {
         if (client == null || CloudClient.isUrl(client.getPath())) {
             return null;
         }
-        String path = client.getPath().trim();
-        if (path.isEmpty()) {
-            return null;
-        }
-        File file = new File(path);
-        if (file.isAbsolute()) {
-            return file.isFile() ? file : null;
-        }
-        File inData = new File(plugin.getDataFolder(), path);
-        if (inData.isFile()) {
-            return inData;
-        }
-        File dataDir = plugin.getDataFolder();
-        File serverRoot = dataDir.getParentFile() == null ? null : dataDir.getParentFile().getParentFile();
-        if (serverRoot != null) {
-            File inServer = new File(serverRoot, path);
-            if (inServer.isFile()) {
-                return inServer;
-            }
-        }
-        return null;
+        return com.github.cocosoys.mc.webgame.cloud.ClientFileResolver.resolve(
+                plugin.getDataFolder(), client.getPath());
     }
 
     @Override
@@ -1037,8 +1010,7 @@ public class CloudClientServiceImpl implements CloudClientService {
             int timeout = Math.min(probeTimeoutMs(), 1500);
             CloudClientProbe.Outbox ob = CloudClientProbe.fetchOutbox(
                     c.getIp(), c.getPort(), c.getCloudKey(), timeout, c.isTls(),
-                    trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType(),
-                    c.getTlsCertPem(), c.getTlsCertSha256());
+                    tlsConfig(), c.getTlsCertPem(), c.getTlsCertSha256());
             if (!ob.ok || ob.json.isEmpty() || ob.rev <= c.getReportRev()) {
                 return false;
             }
@@ -1122,65 +1094,24 @@ public class CloudClientServiceImpl implements CloudClientService {
      * <b>不</b>会改写条目（曾经的实现会在失败路径上翻转 scheme，运维看不到是谁改的）。</p>
      */
     private CloudClientProbe.Result probeClient(CloudClient c, String key) {
-        boolean trustAll = trustAllCerts();
-        String store = trustStorePath();
-        String pass = trustStorePassword();
-        String type = trustStoreType();
+        CloudTlsConfig tls = tlsConfig();
         CloudClientProbe.Result r = CloudClientProbe.probe(
-                c.getIp(), c.getPort(), key, probeTimeoutMs(), c.isTls(), trustAll, store, pass, type,
+                c.getIp(), c.getPort(), key, probeTimeoutMs(), c.isTls(), tls,
                 c.getTlsCertPem(), c.getTlsCertSha256());
         if (r.reachable || c.isTls()) {
             return r;
         }
-        CloudClientProbe.Result tls = CloudClientProbe.probe(
-                c.getIp(), c.getPort(), key, probeTimeoutMs(), true, trustAll, store, pass, type,
+        CloudClientProbe.Result tlsRetry = CloudClientProbe.probe(
+                c.getIp(), c.getPort(), key, probeTimeoutMs(), true, tls,
                 c.getTlsCertPem(), c.getTlsCertSha256());
-        return tls.reachable ? tls : r;
+        return tlsRetry.reachable ? tlsRetry : r;
     }
 
-    /** 是否跳过证书校验（{@code cloud.probe.trust-all}，默认 true：云机自签证书 SAN 不含内网 IP）。 */
-    private boolean trustAllCerts() {
-        try {
-            return plugin.getConfig().getBoolean("cloud.probe.trust-all", true);
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
-    /** 独立 truststore：相对路径按服务端根目录解析；空=沿用 JVM 默认信任库。 */
-    private String trustStorePath() {
-        try {
-            String raw = plugin.getConfig().getString("cloud.probe.trust-store", "");
-            if (raw == null || raw.trim().isEmpty()) {
-                return "";
-            }
-            File f = new File(raw.trim());
-            if (!f.isAbsolute()) {
-                File serverRoot = plugin.getDataFolder().getParentFile().getParentFile();
-                f = new File(serverRoot, raw.trim());
-            }
-            return f.getAbsolutePath();
-        } catch (Throwable t) {
-            return "";
-        }
-    }
-
-    private String trustStorePassword() {
-        try {
-            String v = plugin.getConfig().getString("cloud.probe.trust-store-password", "");
-            return v == null ? "" : v;
-        } catch (Throwable t) {
-            return "";
-        }
-    }
-
-    private String trustStoreType() {
-        try {
-            String v = plugin.getConfig().getString("cloud.probe.trust-store-type", "JKS");
-            return v == null || v.trim().isEmpty() ? "JKS" : v.trim();
-        } catch (Throwable t) {
-            return "JKS";
-        }
+    /**
+     * 出站 TLS 策略（{@code cloud.probe.*}）：与健康探针、outbox、控制通道、重启共用同一份实现。
+     */
+    private CloudTlsConfig tlsConfig() {
+        return CloudTlsConfig.from(plugin);
     }
 
     /** 把一次探测结果落到条目上（online / degraded / unauthorized / offline + TTL 判定）。 */
@@ -1844,13 +1775,7 @@ public class CloudClientServiceImpl implements CloudClientService {
     }
 
     private int maxOrder() {
-        int max = -1;
-        for (CloudClient c : clients.values()) {
-            if (c.getOrder() > max) {
-                max = c.getOrder();
-            }
-        }
-        return max;
+        return Ordering.maxOrder(clients.values());
     }
 
     private String pickFallbackDefault() {
@@ -1879,38 +1804,5 @@ public class CloudClientServiceImpl implements CloudClientService {
 
     private static boolean isValidId(String id) {
         return id != null && id.matches("\\d{1,9}");
-    }
-
-    private static Boolean toBool(Object o) {
-        if (o instanceof Boolean) {
-            return (Boolean) o;
-        }
-        if (o != null) {
-            String s = String.valueOf(o).trim();
-            if ("true".equalsIgnoreCase(s)) {
-                return Boolean.TRUE;
-            }
-            if ("false".equalsIgnoreCase(s)) {
-                return Boolean.FALSE;
-            }
-        }
-        return null;
-    }
-
-    private static int toInt(Object o, int fallback) {
-        if (o instanceof Number) {
-            return ((Number) o).intValue();
-        }
-        if (o != null) {
-            try {
-                return Integer.parseInt(String.valueOf(o).trim());
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return fallback;
-    }
-
-    private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o);
     }
 }

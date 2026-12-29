@@ -15,6 +15,8 @@ import com.github.cocosoys.mc.webgame.web.cloud.CloudPlayService;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static com.github.cocosoys.mc.webgame.cloud.Values.str;
+
 /**
  * 云游戏会话端点：玩家"点一下就能玩"这件事的服务器侧入口。
  *
@@ -51,15 +53,15 @@ public class WebGameCloudSessionController {
     @PostMapping("/start")
     public AjaxResult start(@RequestBody Map<String, Object> body) {
         Map<String, Object> payload = body == null ? new LinkedHashMap<>() : body;
-        String clientId = str(payload.get("clientId"));
-        String player = str(payload.get("player"));
-        String token = str(payload.get("token"));
+        String clientId = str(payload.get("clientId")).trim();
+        String player = str(payload.get("player")).trim();
+        String token = str(payload.get("token")).trim();
         // alias：玩家从 /cloud/<别名> 进来时带上门牌，服务端据此校验"这个名字确实指向这台机器"
-        String alias = str(payload.get("alias"));
+        String alias = str(payload.get("alias")).trim();
         // pool：玩家从 /cloud/pool/<池> 进来时只报池名，具体挑哪台机器由服务端决定
-        String pool = str(payload.get("pool"));
+        String pool = str(payload.get("pool")).trim();
         // ticket：玩家从 /cloud/auto/（唯一入口）进来时带票据；此时 clientId/alias/pool 都被忽略
-        String ticket = str(payload.get("ticket"));
+        String ticket = str(payload.get("ticket")).trim();
         return playService.start(clientId, player, token, alias, pool, ticket, callerIp());
     }
 
@@ -96,7 +98,7 @@ public class WebGameCloudSessionController {
     @PostMapping("/end")
     public AjaxResult end(@RequestBody Map<String, Object> body) {
         Map<String, Object> payload = body == null ? new LinkedHashMap<>() : body;
-        return playService.end(str(payload.get("sessionId")));
+        return playService.end(str(payload.get("sessionId")).trim());
     }
 
     /**
@@ -107,7 +109,7 @@ public class WebGameCloudSessionController {
     @PostMapping("/screen")
     public AjaxResult screen(@RequestBody Map<String, Object> body) {
         Map<String, Object> payload = body == null ? new LinkedHashMap<>() : body;
-        return playService.screen(str(payload.get("sessionId")));
+        return playService.screen(str(payload.get("sessionId")).trim());
     }
 
     /**
@@ -118,10 +120,6 @@ public class WebGameCloudSessionController {
     @PostMapping("/heartbeat")
     public AjaxResult heartbeat(@RequestBody Map<String, Object> body) {
         Map<String, Object> payload = body == null ? new LinkedHashMap<>() : body;
-        return playService.heartbeat(str(payload.get("sessionId")));
-    }
-
-    private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o).trim();
+        return playService.heartbeat(str(payload.get("sessionId")).trim());
     }
 }

@@ -26,6 +26,10 @@ import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static com.github.cocosoys.mc.webgame.cloud.Values.str;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toBool;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toInt;
+
 /**
  * 云游戏运行参数实现（服务端权威）。
  *
@@ -539,41 +543,5 @@ public class CloudRuntimeServiceImpl implements CloudRuntimeService {
             return raw.length() > 200 ? raw.substring(0, 200) : raw;
         }
         return "代理无响应";
-    }
-
-    private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o);
-    }
-
-    private static int toInt(Object o, int fallback) {
-        if (o instanceof Number) {
-            return ((Number) o).intValue();
-        }
-        if (o != null) {
-            try {
-                return Integer.parseInt(String.valueOf(o).trim());
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return fallback;
-    }
-
-    private static boolean toBool(Object o, boolean fallback) {
-        if (o instanceof Boolean) {
-            return (Boolean) o;
-        }
-        if (o instanceof Number) {
-            return ((Number) o).intValue() != 0;
-        }
-        if (o != null) {
-            String s = String.valueOf(o).trim();
-            if ("true".equalsIgnoreCase(s)) {
-                return true;
-            }
-            if ("false".equalsIgnoreCase(s)) {
-                return false;
-            }
-        }
-        return fallback;
     }
 }

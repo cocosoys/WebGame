@@ -3,10 +3,12 @@ package com.github.cocosoys.mc.webgame.spring.impl;
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
 import com.github.cocosoys.mc.soyshttpovermc.util.TableDataInfo;
 import com.github.cocosoys.mc.webgame.WebGame;
+import com.github.cocosoys.mc.webgame.cloud.Json;
 import com.github.cocosoys.mc.webgame.data.WebGameDataStore;
 import com.github.cocosoys.mc.webgame.spring.entity.CloudBinding;
 import com.github.cocosoys.mc.webgame.spring.service.CloudBindingService;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
+import com.github.cocosoys.mc.webgame.spring.support.CloudTlsConfig;
 import com.github.cocosoys.mc.webgame.web.cloud.CloudControlClient;
 
 import java.util.ArrayList;
@@ -15,6 +17,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.logging.Logger;
+
+import static com.github.cocosoys.mc.webgame.cloud.Values.str;
 
 /**
  * 绑定台账实现。
@@ -241,9 +245,8 @@ public class CloudBindingServiceImpl implements CloudBindingService {
     private CloudControlClient.Result controlEitherScheme(
             String address, String path, String body, String key) throws Exception {
         String first = address == null ? "" : address.trim();
-        CloudControlClient.Result r = CloudControlClient.control(
-                first, path, body, key,
-                trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+        CloudTlsConfig tls = tlsConfig();
+        CloudControlClient.Result r = CloudControlClient.control(first, path, body, key, tls);
         if (r.ok) {
             return r;
         }
@@ -263,9 +266,7 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             return r;
         }
         LOG.info("控制通道按 " + first + " 失败（" + r.error + "），改用 " + alt + " 重试");
-        return CloudControlClient.control(
-                alt, path, body, key,
-                trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+        return CloudControlClient.control(alt, path, body, key, tls);
     }
 
     // ===== ERP 管理面 =====
@@ -296,8 +297,8 @@ public class CloudBindingServiceImpl implements CloudBindingService {
                         "本服对外地址是 " + server + "，而云机的绑定只接受 http://："
                                 + "请把 tunnel.public-base 配成 http 地址（或直接填内网 ip:port）后重试");
             }
-            String body = "{\"server\":\"" + jsonEscape(server) + "\",\"name\":\""
-                    + jsonEscape(serverName()) + "\"}";
+            String body = "{\"server\":\"" + Json.escapeFull(server) + "\",\"name\":\""
+                    + Json.escapeFull(serverName()) + "\"}";
             CloudControlClient.Result r = controlEitherScheme(target, "binding/request", body, "");
             if (!r.ok) {
                 LOG.warning("绑定请求未送达 " + target + "：" + r.error);
@@ -317,25 +318,11 @@ public class CloudBindingServiceImpl implements CloudBindingService {
     @Override
     public AjaxResult release(String id) {
         try {
-            if (id == null || id.trim().isEmpty()) {
-                return AjaxResult.error(400, "缺少 id");
+            BindingLookup found = lookupBinding(id);
+            if (found.error != null) {
+                return found.error;
             }
-            Long key;
-            try {
-                key = Long.valueOf(id.trim());
-            } catch (NumberFormatException e) {
-                return AjaxResult.error(400, "id 不是数字：" + id);
-            }
-            CloudBinding target = null;
-            for (CloudBinding b : all()) {
-                if (key.equals(b.getId())) {
-                    target = b;
-                    break;
-                }
-            }
-            if (target == null) {
-                return AjaxResult.error(404, "绑定记录不存在：" + id);
-            }
+            CloudBinding target = found.target;
             // 解约走推：顺序是"先通知云机，再删记录"，理由见接口注释。
             CloudControlClient.Result r = controlEitherScheme(
                     target.getAddress(), "binding/unbind", "{}", target.getToken());
@@ -377,26 +364,11 @@ public class CloudBindingServiceImpl implements CloudBindingService {
     public AjaxResult saveProfile(Map<String, Object> body) {
         try {
             Map<String, Object> in = body == null ? new LinkedHashMap<>() : body;
-            String idText = str(in.get("id")).trim();
-            if (idText.isEmpty()) {
-                return AjaxResult.error(400, "缺少 id");
+            BindingLookup found = lookupBinding(str(in.get("id")));
+            if (found.error != null) {
+                return found.error;
             }
-            Long id;
-            try {
-                id = Long.valueOf(idText);
-            } catch (NumberFormatException e) {
-                return AjaxResult.error(400, "id 不是数字：" + idText);
-            }
-            CloudBinding target = null;
-            for (CloudBinding b : all()) {
-                if (id.equals(b.getId())) {
-                    target = b;
-                    break;
-                }
-            }
-            if (target == null) {
-                return AjaxResult.error(404, "绑定记录不存在：" + idText);
-            }
+            CloudBinding target = found.target;
             Object configObj = in.get("config");
             Map<String, Object> config = configObj instanceof Map
                     ? (Map<String, Object>) configObj : new LinkedHashMap<String, Object>();
@@ -413,11 +385,10 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             try {
                 String server = plugin.getWebGameConfig().getPublicOrigin(plugin.getServer().getPort());
                 if (server != null && server.startsWith("http://")) {
-                    String pushBody = "{\"server\":\"" + jsonEscape(server) + "\",\"name\":\""
-                            + jsonEscape(serverName()) + "\"}";
+                    String pushBody = "{\"server\":\"" + Json.escapeFull(server) + "\",\"name\":\""
+                            + Json.escapeFull(serverName()) + "\"}";
                     CloudControlClient.Result pushed = CloudControlClient.control(
-                            target.getAddress(), "binding/bind", pushBody, "",
-                            trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+                            target.getAddress(), "binding/bind", pushBody, "", tlsConfig());
                     note = pushed.ok
                             ? "配置已下发云机，重启云机后生效"
                             : "配置已保存；推送云机失败（" + pushed.error + "），云机重建绑定时再拉";
@@ -439,25 +410,11 @@ public class CloudBindingServiceImpl implements CloudBindingService {
     @Override
     public AjaxResult remove(String id) {
         try {
-            if (id == null || id.trim().isEmpty()) {
-                return AjaxResult.error(400, "缺少 id");
+            BindingLookup found = lookupBinding(id);
+            if (found.error != null) {
+                return found.error;
             }
-            Long key;
-            try {
-                key = Long.valueOf(id.trim());
-            } catch (NumberFormatException e) {
-                return AjaxResult.error(400, "id 不是数字：" + id);
-            }
-            CloudBinding target = null;
-            for (CloudBinding b : all()) {
-                if (key.equals(b.getId())) {
-                    target = b;
-                    break;
-                }
-            }
-            if (target == null) {
-                return AjaxResult.error(404, "绑定记录不存在：" + id);
-            }
+            CloudBinding target = found.target;
             store().delete(CloudBinding.class, target.getId());
             LOG.info("管理员强拆绑定：" + target.getAddress());
             return AjaxResult.success("已移除该绑定", null);
@@ -468,48 +425,44 @@ public class CloudBindingServiceImpl implements CloudBindingService {
 
     // ===== 内部 =====
 
-    /** 与健康探针、重启共用同一套 TLS 策略：默认 trust-all=true（云机自签证书 SAN 不含内网 IP）。 */
-    private boolean trustAllCerts() {
-        try {
-            return plugin.getConfig().getBoolean("cloud.probe.trust-all", true);
-        } catch (Throwable t) {
-            return true;
+    /** 按 ERP 传入的 id 查台账：空 → 400「缺少 id」；非数字 → 400；找不到 → 404。 */
+    private BindingLookup lookupBinding(String rawId) {
+        String idText = rawId == null ? "" : rawId.trim();
+        if (idText.isEmpty()) {
+            return BindingLookup.error(AjaxResult.error(400, "缺少 id"));
         }
-    }
-
-    private String trustStorePath() {
+        Long key;
         try {
-            String raw = plugin.getConfig().getString("cloud.probe.trust-store", "");
-            if (raw == null || raw.trim().isEmpty()) {
-                return "";
+            key = Long.valueOf(idText);
+        } catch (NumberFormatException e) {
+            return BindingLookup.error(AjaxResult.error(400, "id 不是数字：" + rawId));
+        }
+        for (CloudBinding b : all()) {
+            if (key.equals(b.getId())) {
+                return new BindingLookup(b, null);
             }
-            java.io.File f = new java.io.File(raw.trim());
-            if (!f.isAbsolute()) {
-                java.io.File serverRoot = plugin.getDataFolder().getParentFile().getParentFile();
-                f = new java.io.File(serverRoot, raw.trim());
-            }
-            return f.getAbsolutePath();
-        } catch (Throwable t) {
-            return "";
+        }
+        return BindingLookup.error(AjaxResult.error(404, "绑定记录不存在：" + rawId));
+    }
+
+    /** 绑定记录查找结果：{@link #target} 与 {@link #error} 恰有一个非空。 */
+    private static final class BindingLookup {
+        final CloudBinding target;
+        final AjaxResult error;
+
+        BindingLookup(CloudBinding target, AjaxResult error) {
+            this.target = target;
+            this.error = error;
+        }
+
+        static BindingLookup error(AjaxResult error) {
+            return new BindingLookup(null, error);
         }
     }
 
-    private String trustStorePassword() {
-        try {
-            String v = plugin.getConfig().getString("cloud.probe.trust-store-password", "");
-            return v == null ? "" : v;
-        } catch (Throwable t) {
-            return "";
-        }
-    }
-
-    private String trustStoreType() {
-        try {
-            String v = plugin.getConfig().getString("cloud.probe.trust-store-type", "JKS");
-            return v == null || v.trim().isEmpty() ? "JKS" : v.trim();
-        } catch (Throwable t) {
-            return "JKS";
-        }
+    /** 与健康探针、控制通道、重启共用同一套 TLS 策略（默认 trust-all=true：云机自签证书 SAN 不含内网 IP）。 */
+    private CloudTlsConfig tlsConfig() {
+        return CloudTlsConfig.from(plugin);
     }
 
     /** 报给云机的服务器名：只用于日志与台账的 {@code serverName}，不参与路由。 */
@@ -523,39 +476,6 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             // 服务端还没起来时 getName 可能抛，名字不是关键路径。
         }
         return "WebGame";
-    }
-
-    /**
-     * 最小 JSON 字符串转义。
-     *
-     * <p>这个项目没有 JSON 序列化依赖（台账也是 {@code key=value} 行），所以这里
-     * 只做"必须做"的那几个字符。地址与服务器名都是运维填的短字符串，不会出现
-     * 需要 unicode 转义的场景；真出现了，云机侧会当作非法地址拒掉，不会静默绑定错误目标。</p>
-     */
-    private static String jsonEscape(String raw) {
-        if (raw == null) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder(raw.length() + 8);
-        for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            switch (c) {
-                case '\\': sb.append("\\\\"); break;
-                case '"': sb.append("\\\""); break;
-                case '\n': sb.append("\\n"); break;
-                case '\r': sb.append("\\r"); break;
-                case '\t': sb.append("\\t"); break;
-                default:
-                    if (c < 0x20) {
-                        // "\\" + "u%04x"：源码里直接写反斜杠+u 会被 javac 当成
-                        // unicode 转义（它在词法分析前就展开），编译期直接报错。
-                        sb.append(String.format("\\" + "u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-            }
-        }
-        return sb.toString();
     }
 
     private WebGameDataStore store() {
@@ -754,10 +674,6 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             return "****";
         }
         return "****" + token.substring(token.length() - 4);
-    }
-
-    private static String str(Object v) {
-        return v == null ? "" : String.valueOf(v);
     }
 
     private static long num(Object v) {

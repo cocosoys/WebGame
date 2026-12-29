@@ -9,7 +9,6 @@ import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestBody;
 import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestMapping;
 import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestParam;
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
-import com.github.cocosoys.mc.soyshttpovermc.web.ApiRequestContext;
 import com.github.cocosoys.mc.webgame.spring.service.CloudBindingService;
 
 import java.util.LinkedHashMap;
@@ -32,8 +31,6 @@ import java.util.Map;
 @RequestMapping("/cloud")
 public class WebGameCloudBindingController {
 
-    private static final String HEADER_CLOUD_KEY = "X-Cloud-Key";
-
     private final CloudBindingService bindingService;
 
     public WebGameCloudBindingController(CloudBindingService bindingService) {
@@ -55,27 +52,6 @@ public class WebGameCloudBindingController {
     @ApiName("云机配置下发")
     @GetMapping("/profile")
     public AjaxResult profile(@RequestParam(name = "address", required = false) String address) {
-        return bindingService.profile(address, headerCloudKey());
-    }
-
-    private String headerCloudKey() {
-        ApiRequestContext ctx = ApiRequestContext.current();
-        if (ctx == null) {
-            return "";
-        }
-        Map<String, String> headers = ctx.getHeaders();
-        if (headers == null || headers.isEmpty()) {
-            return "";
-        }
-        String direct = headers.get(HEADER_CLOUD_KEY);
-        if (direct != null) {
-            return direct.trim();
-        }
-        for (Map.Entry<String, String> e : headers.entrySet()) {
-            if (e.getKey() != null && HEADER_CLOUD_KEY.equalsIgnoreCase(e.getKey().trim())) {
-                return e.getValue() == null ? "" : e.getValue().trim();
-            }
-        }
-        return "";
+        return bindingService.profile(address, CloudRequestHeaders.cloudKey());
     }
 }

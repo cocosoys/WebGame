@@ -7,6 +7,7 @@ import com.github.cocosoys.mc.webgame.spring.entity.CloudClient;
 import com.github.cocosoys.mc.webgame.spring.entity.ClientPackage;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import com.github.cocosoys.mc.webgame.spring.service.ClientPackageService;
+import com.github.cocosoys.mc.webgame.spring.support.CloudTlsConfig;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
@@ -28,6 +29,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+
+import static com.github.cocosoys.mc.webgame.cloud.CloudHttp.firstGroup;
 
 /**
  * 云游戏“点击即玩”会话服务：一台云主机同一时刻只服务一个玩家（capacity = 1）。
@@ -1194,8 +1197,7 @@ public final class CloudPlayService {
             if (c.getIp().isEmpty() || c.getPort() <= 0) {
                 return AjaxResult.error("该云机未上报有效地址，无法重启");
             }
-            CloudControlClient.Result r = CloudControlClient.restart(
-                    c, trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            CloudControlClient.Result r = CloudControlClient.restart(c, tlsConfig());
             if (!r.ok) {
                 return AjaxResult.error("重启失败：" + r.error);
             }
@@ -1230,8 +1232,7 @@ public final class CloudPlayService {
         if (c.getIp() == null || c.getIp().trim().isEmpty() || c.getPort() <= 0) {
             return AjaxResult.error("该云机未上报有效地址，无法读取配置");
         }
-        CloudControlClient.Result r = CloudControlClient.fetch(c, "ops/config",
-                trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+        CloudControlClient.Result r = CloudControlClient.fetch(c, "ops/config", tlsConfig());
         if (!r.ok) {
             return AjaxResult.error("读取云机配置失败：" + r.error);
         }
@@ -1270,9 +1271,9 @@ public final class CloudPlayService {
             if (c.getIp() == null || c.getIp().trim().isEmpty() || c.getPort() <= 0) {
                 return AjaxResult.error("该云机未上报有效地址，无法写配置");
             }
-            String body = "{\"key\":\"" + name + "\",\"value\":\"" + jsonEscape(value) + "\"}";
-            CloudControlClient.Result r = CloudControlClient.control(c, "ops/config/set", body,
-                    trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            String body = "{\"key\":\"" + name + "\",\"value\":\""
+                    + com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(value) + "\"}";
+            CloudControlClient.Result r = CloudControlClient.control(c, "ops/config/set", body, tlsConfig());
             if (!r.ok) {
                 return AjaxResult.error("保存失败：" + r.error);
             }
@@ -1296,38 +1297,6 @@ public final class CloudPlayService {
         }
     }
 
-    /** JSON 字符串转义（这里只需要处理双引号、反斜杠与控制字符）。 */
-    private static String jsonEscape(String raw) {
-        StringBuilder sb = new StringBuilder(raw.length() + 8);
-        for (int i = 0; i < raw.length(); i++) {
-            char ch = raw.charAt(i);
-            switch (ch) {
-                case '"':
-                    sb.append("\\\"");
-                    break;
-                case '\\':
-                    sb.append("\\\\");
-                    break;
-                case '\n':
-                    sb.append("\\n");
-                    break;
-                case '\r':
-                    sb.append("\\r");
-                    break;
-                case '\t':
-                    sb.append("\\t");
-                    break;
-                default:
-                    if (ch < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) ch));
-                    } else {
-                        sb.append(ch);
-                    }
-            }
-        }
-        return sb.toString();
-    }
-
     private boolean acquireAdminOp(String clientId) {
         return adminOps.add(clientId);
     }
@@ -1335,49 +1304,9 @@ public final class CloudPlayService {
         adminOps.remove(clientId);
     }
 
-    /** 是否跳过证书校验（{@code cloud.probe.trust-all}，默认 true：云机自签证书 SAN 不含内网 IP）。 */
-    private boolean trustAllCerts() {
-        try {
-            return plugin.getConfig().getBoolean("cloud.probe.trust-all", true);
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
-    /** 与健康探针共用同一份独立 truststore；相对路径按服务端根目录解析。 */
-    private String trustStorePath() {
-        try {
-            String raw = plugin.getConfig().getString("cloud.probe.trust-store", "");
-            if (raw == null || raw.trim().isEmpty()) {
-                return "";
-            }
-            java.io.File f = new java.io.File(raw.trim());
-            if (!f.isAbsolute()) {
-                java.io.File serverRoot = plugin.getDataFolder().getParentFile().getParentFile();
-                f = new java.io.File(serverRoot, raw.trim());
-            }
-            return f.getAbsolutePath();
-        } catch (Throwable t) {
-            return "";
-        }
-    }
-
-    private String trustStorePassword() {
-        try {
-            String v = plugin.getConfig().getString("cloud.probe.trust-store-password", "");
-            return v == null ? "" : v;
-        } catch (Throwable t) {
-            return "";
-        }
-    }
-
-    private String trustStoreType() {
-        try {
-            String v = plugin.getConfig().getString("cloud.probe.trust-store-type", "JKS");
-            return v == null || v.trim().isEmpty() ? "JKS" : v.trim();
-        } catch (Throwable t) {
-            return "JKS";
-        }
+    /** 出站 TLS 策略（cloud.probe.*）：与健康探针、outbox、控制通道、重启共用同一份实现。 */
+    private CloudTlsConfig tlsConfig() {
+        return CloudTlsConfig.from(plugin);
     }
 
     /**
@@ -1988,9 +1917,9 @@ public final class CloudPlayService {
             }
             // 云机自述「正在重启」：agent 从 cloud-stream 的 game.restarting 透传过来。
             // 这一位只影响「怎么解读 stopped」，不放宽心跳 —— 浏览器真关了还是要收尾。
-            s.restarting = "true".equals(group(RESTARTING_RE, resp));
+            s.restarting = "true".equals(firstGroup(RESTARTING_RE, resp));
             if (s.restarting) {
-                String since = group(RESTARTING_SINCE_RE, resp);
+                String since = firstGroup(RESTARTING_SINCE_RE, resp);
                 if (since != null && !since.isEmpty()) {
                     try {
                         s.restartingSince = Long.parseLong(since);
@@ -2067,8 +1996,8 @@ public final class CloudPlayService {
     private boolean tryRemoteEnd(Session s) {
         try {
             String resp = transport.end(s.control, s.token, 60_000);
-            String ok = group(OK_RE, resp);
-            String ended = group(ENDED_RE, resp);
+            String ok = firstGroup(OK_RE, resp);
+            String ended = firstGroup(ENDED_RE, resp);
             if ("false".equals(ended)) {
                 return false;
             }
@@ -2100,8 +2029,7 @@ public final class CloudPlayService {
             return false;
         }
         try {
-            CloudControlClient.Result r = CloudControlClient.restart(
-                    c, trustAllCerts(), trustStorePath(), trustStorePassword(), trustStoreType());
+            CloudControlClient.Result r = CloudControlClient.restart(c, tlsConfig());
             if (!r.ok) {
                 LOG.warning("会话 " + s.sessionId + " 首连重试重启失败：" + r.error);
             }
@@ -2526,11 +2454,6 @@ public final class CloudPlayService {
         }
         Matcher m = STATE_RE.matcher(resp);
         return m.find() ? m.group(1) : null;
-    }
-
-    private static String group(Pattern p, String resp) {
-        Matcher m = p.matcher(resp == null ? "" : resp);
-        return m.find() ? m.group(1) : "";
     }
 
     /** 池选机结果：{@code client == null} 时 {@code reason} 一定非空。 */

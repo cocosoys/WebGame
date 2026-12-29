@@ -1,18 +1,10 @@
 package com.github.cocosoys.mc.webgame.spring.support;
 
+import com.github.cocosoys.mc.webgame.cloud.CloudHttp;
+
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,14 +32,9 @@ public final class CloudClientProbe {
     private static final Pattern P_REPORT_REV = Pattern.compile("\"rev\"\\s*:\\s*(\\d+)");
 
     /**
-     * 显式放行的信任策略（仅当 {@code cloud.probe.trust-all=true} 时使用）。
-     *
-     * <p>默认<b>不</b>放行：优先使用 {@code cloud.probe.trust-store} 指定的独立信任库
-     * （未配置时退回 JVM 默认信任库），证书链与主机名照常校验。全部放行意味着任何能劫持
-     * 内网流量的人都可以伪造一台"健康"的云机（探针只读版本号，不校验身份），所以它必须
-     * 是显式开关，而不是默认行为。</p>
+     * TLS 应用（trust-all 的 SSLContext / HostnameVerifier、按设备证书 pin、独立信任库）统一在
+     * {@link CloudTls#apply(HttpsURLConnection, CloudTlsConfig, String, String)}，本类不再自带一份。
      */
-    private static final SSLSocketFactory TRUST_ALL = buildTrustAll();
 
     private static final Pattern P_VERSION = Pattern.compile("\"version\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern P_UPTIME = Pattern.compile("\"uptime_s\"\\s*:\\s*(\\d+)");
@@ -151,8 +138,9 @@ public final class CloudClientProbe {
      */
     public static Result probe(String host, int port, String key, int timeoutMs, boolean tls, boolean trustAll,
                                String trustStorePath, String trustStorePassword, String trustStoreType) {
-        return probe(host, port, key, timeoutMs, tls, trustAll,
-                trustStorePath, trustStorePassword, trustStoreType, "", "");
+        return probe(host, port, key, timeoutMs, tls,
+                new CloudTlsConfig(trustAll, trustStorePath, trustStorePassword, trustStoreType),
+                "", "");
     }
 
     /**
@@ -164,46 +152,25 @@ public final class CloudClientProbe {
     public static Result probe(String host, int port, String key, int timeoutMs, boolean tls, boolean trustAll,
                                String trustStorePath, String trustStorePassword, String trustStoreType,
                                String pinnedCertPem, String pinnedSha256) {
+        return probe(host, port, key, timeoutMs, tls,
+                new CloudTlsConfig(trustAll, trustStorePath, trustStorePassword, trustStoreType),
+                pinnedCertPem, pinnedSha256);
+    }
+
+    /**
+     * 一次探测（调用方直接传共享的 {@link CloudTlsConfig}）。
+     *
+     * @param tlsConfig 出站 TLS 策略（trust-all / 独立 truststore）；null 按默认策略处理
+     */
+    public static Result probe(String host, int port, String key, int timeoutMs, boolean tls,
+                               CloudTlsConfig tlsConfig, String pinnedCertPem, String pinnedSha256) {
         long start = System.nanoTime();
         HttpURLConnection conn = null;
         try {
-            URL url = new URL((tls ? "https://" : "http://") + bracket(host) + ":" + port + HEALTH_PATH);
+            URL url = new URL((tls ? "https://" : "http://") + CloudHttp.bracket(host) + ":" + port + HEALTH_PATH);
             conn = (HttpURLConnection) url.openConnection();
             if (tls && conn instanceof HttpsURLConnection) {
-                HttpsURLConnection https = (HttpsURLConnection) conn;
-                boolean pinned = false;
-                if (pinnedCertPem != null && !pinnedCertPem.trim().isEmpty()) {
-                    SSLSocketFactory factory = CloudPinnedCert.factory(pinnedCertPem, pinnedSha256);
-                    if (factory != null) {
-                        String pin = CloudPinnedCert.normalizePin(pinnedSha256);
-                        if (pin.isEmpty()) {
-                            pin = CloudPinnedCert.sha256(pinnedCertPem);
-                        }
-                        https.setSSLSocketFactory(factory);
-                        https.setHostnameVerifier(CloudPinnedCert.hostnameVerifier(pin));
-                        pinned = true;
-                    }
-                }
-                if (!pinned && trustAll) {
-                    if (TRUST_ALL != null) {
-                        https.setSSLSocketFactory(TRUST_ALL);
-                    }
-                    // 自签证书的 CN/SAN 未必等于管理员填的那个字符串（DNS 名/别名都常见）。
-                    https.setHostnameVerifier(new javax.net.ssl.HostnameVerifier() {
-                        @Override
-                        public boolean verify(String hostname, javax.net.ssl.SSLSession session) {
-                            return true;
-                        }
-                    });
-                } else if (!pinned) {
-                    SSLSocketFactory factory = CloudTrustStore.factory(
-                            trustStorePath, trustStorePassword, trustStoreType);
-                    if (factory != null) {
-                        https.setSSLSocketFactory(factory);
-                        // 不覆盖 HostnameVerifier：证书 SAN 仍必须匹配 ip/域名。
-                    }
-                }
-                // trust-all=false 且未配置独立 truststore：不覆盖任何 SSL 设置 —— 交给 JVM 信任库。
+                CloudTls.apply((HttpsURLConnection) conn, tlsConfig, pinnedCertPem, pinnedSha256);
             }
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(timeoutMs);
@@ -224,7 +191,7 @@ public final class CloudClientProbe {
                 closeQuietly(conn);
                 return new Result(true, true, code, "", 0, "", elapsed, "HTTP " + code, tls);
             }
-            String body = readAll(conn.getInputStream());
+            String body = CloudHttp.readAll(conn.getInputStream(), CloudHttp.DEFAULT_MAX_BYTES);
             long up = 0L;
             Matcher mu = P_UPTIME.matcher(body);
             if (mu.find()) {
@@ -241,21 +208,8 @@ public final class CloudClientProbe {
                     okFlag ? "" : "health.ok=false", tls, clientRoot);
         } catch (Throwable t) {
             long elapsed = (System.nanoTime() - start) / 1_000_000L;
-            String msg = t.getClass().getSimpleName();
-            if (t.getMessage() != null && !t.getMessage().isEmpty()) {
-                msg = msg + ": " + t.getMessage();
-            }
-            // 证书问题与"网络不通"必须能分辨：前者要检查 pin/信任库，后者查网线/防火墙
-            if (msg.toLowerCase(java.util.Locale.ROOT).contains("pinned certificate")) {
-                msg = "TLS 证书 pin 不匹配：" + msg;
-            } else if (t instanceof javax.net.ssl.SSLHandshakeException
-                    || t instanceof java.security.cert.CertificateException
-                    || msg.contains("PKIX")
-                    || msg.toLowerCase(java.util.Locale.ROOT).contains("certificate")) {
-                msg = "TLS 证书校验失败：" + msg;
-            }
             closeQuietly(conn);
-            return new Result(false, false, 0, "", 0, "", elapsed, msg, tls);
+            return new Result(false, false, 0, "", 0, "", elapsed, CloudTls.errorSummary(t), tls);
         }
     }
 
@@ -293,14 +247,20 @@ public final class CloudClientProbe {
     public static Outbox fetchOutbox(String host, int port, String key, int timeoutMs, boolean tls, boolean trustAll,
                                      String trustStorePath, String trustStorePassword, String trustStoreType,
                                      String pinnedCertPem, String pinnedSha256) {
+        return fetchOutbox(host, port, key, timeoutMs, tls,
+                new CloudTlsConfig(trustAll, trustStorePath, trustStorePassword, trustStoreType),
+                pinnedCertPem, pinnedSha256);
+    }
+
+    /** 取一次 outbox（调用方直接传共享的 {@link CloudTlsConfig}）。 */
+    public static Outbox fetchOutbox(String host, int port, String key, int timeoutMs, boolean tls,
+                                     CloudTlsConfig tlsConfig, String pinnedCertPem, String pinnedSha256) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL((tls ? "https://" : "http://") + bracket(host) + ":" + port + OUTBOX_PATH);
+            URL url = new URL((tls ? "https://" : "http://") + CloudHttp.bracket(host) + ":" + port + OUTBOX_PATH);
             conn = (HttpURLConnection) url.openConnection();
             if (tls && conn instanceof HttpsURLConnection) {
-                HttpsURLConnection https = (HttpsURLConnection) conn;
-                applyTls(https, trustAll, trustStorePath, trustStorePassword, trustStoreType,
-                        pinnedCertPem, pinnedSha256);
+                CloudTls.apply((HttpsURLConnection) conn, tlsConfig, pinnedCertPem, pinnedSha256);
             }
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(timeoutMs);
@@ -315,7 +275,7 @@ public final class CloudClientProbe {
                 closeQuietly(conn);
                 return new Outbox(false, 0, "", "HTTP " + code);
             }
-            String body = readAll(conn.getInputStream());
+            String body = CloudHttp.readAll(conn.getInputStream(), CloudHttp.DEFAULT_MAX_BYTES);
             String revText = firstGroup(P_REPORT_REV, body);
             long rev = 0L;
             if (!revText.isEmpty()) {
@@ -328,12 +288,8 @@ public final class CloudClientProbe {
             closeQuietly(conn);
             return new Outbox(true, rev, report, "");
         } catch (Throwable t) {
-            String msg = t.getClass().getSimpleName();
-            if (t.getMessage() != null && !t.getMessage().isEmpty()) {
-                msg = msg + ": " + t.getMessage();
-            }
             closeQuietly(conn);
-            return new Outbox(false, 0, "", msg);
+            return new Outbox(false, 0, "", CloudTls.errorSummary(t));
         }
     }
 
@@ -359,75 +315,8 @@ public final class CloudClientProbe {
         return body.substring(start, end).trim();
     }
 
-    /**
-     * probe 与 outbox 共用的 TLS 落地：pin > trust-all > 独立/默认 truststore。
-     *
-     * <p>{@code throws Exception} 是透传 {@code CloudTrustStore.factory} 的声明；
-     * 两个调用方都在自己的 {@code try/catch Throwable} 内，异常会落进同一条
-     * “网络/证书失败”路径。</p>
-     */
-    private static void applyTls(HttpsURLConnection https, boolean trustAll,
-                                 String trustStorePath, String trustStorePassword, String trustStoreType,
-                                 String pinnedCertPem, String pinnedSha256) throws Exception {
-        boolean pinned = false;
-        if (pinnedCertPem != null && !pinnedCertPem.trim().isEmpty()) {
-            SSLSocketFactory factory = CloudPinnedCert.factory(pinnedCertPem, pinnedSha256);
-            if (factory != null) {
-                String pin = CloudPinnedCert.normalizePin(pinnedSha256);
-                if (pin.isEmpty()) {
-                    pin = CloudPinnedCert.sha256(pinnedCertPem);
-                }
-                https.setSSLSocketFactory(factory);
-                https.setHostnameVerifier(CloudPinnedCert.hostnameVerifier(pin));
-                pinned = true;
-            }
-        }
-        if (!pinned && trustAll) {
-            if (TRUST_ALL != null) {
-                https.setSSLSocketFactory(TRUST_ALL);
-            }
-            https.setHostnameVerifier(new javax.net.ssl.HostnameVerifier() {
-                @Override
-                public boolean verify(String hostname, javax.net.ssl.SSLSession session) {
-                    return true;
-                }
-            });
-        } else if (!pinned) {
-            SSLSocketFactory factory = CloudTrustStore.factory(
-                    trustStorePath, trustStorePassword, trustStoreType);
-            if (factory != null) {
-                https.setSSLSocketFactory(factory);
-            }
-        }
-    }
-
-    /** 全放行的信任库；初始化失败返回 null（此时 HTTPS 探测会退化为握手失败，不会静默 200）。 */
-    private static SSLSocketFactory buildTrustAll() {
-        try {
-            SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, new TrustManager[]{new X509TrustManager() {
-                @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public X509Certificate[] getAcceptedIssuers() {
-                    return new X509Certificate[0];
-                }
-            }}, new SecureRandom());
-            return ctx.getSocketFactory();
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
     private static String firstGroup(Pattern p, String body) {
-        Matcher m = p.matcher(body);
-        return m.find() ? m.group(1) : "";
+        return CloudHttp.firstGroup(p, body);
     }
 
     /**
@@ -453,49 +342,12 @@ public final class CloudClientProbe {
         return m.group(1).replace("\\\\", "\\").replace("\\\"", "\"").replace("\\/", "/");
     }
 
-    /** IPv6 字面量必须加方括号才能拼进 URL。 */
-    private static String bracket(String host) {
-        String h = host == null ? "" : host.trim();
-        if (h.isEmpty()) {
-            return "";
-        }
-        if (h.startsWith("[") || h.indexOf(':') < 0) {
-            return h;
-        }
-        return "[" + h + "]";
-    }
-
-    private static String readAll(InputStream in) throws IOExceptionWrapper {
-        StringBuilder sb = new StringBuilder(4096);
-        try (InputStream is = in;
-             BufferedReader reader = new BufferedReader(
-                     new InputStreamReader(is, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line);
-                if (sb.length() > 64 * 1024) {
-                    break; // 自家端点不会这么大；防御性截断
-                }
-            }
-        } catch (Throwable t) {
-            throw new IOExceptionWrapper(t);
-        }
-        return sb.toString();
-    }
-
     private static void closeQuietly(HttpURLConnection conn) {
         try {
             if (conn != null) {
                 conn.disconnect();
             }
         } catch (Throwable ignored) {
-        }
-    }
-
-    /** 受检异常包装：readAll 只在本类内部用，避免为它写一整套 throws 声明。 */
-    static final class IOExceptionWrapper extends Exception {
-        IOExceptionWrapper(Throwable cause) {
-            super(cause);
         }
     }
 }

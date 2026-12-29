@@ -14,6 +14,8 @@ import com.github.cocosoys.mc.webgame.spring.service.CloudRuntimeService;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static com.github.cocosoys.mc.webgame.cloud.Values.toBool;
+
 /**
  * ERP 管理面 —— 云游戏运行参数（服务端权威 Java/堆内存/启动参数）与 Java 运行时下发。
  * 路径：/api/plugins/WebGame/erp/cloud-runtime/*。
@@ -92,21 +94,5 @@ public class WebGameCloudRuntimeController {
     @GetMapping("/java/status")
     public AjaxResult javaStatus(@RequestParam(name = "clientId", required = true) String clientId) {
         return runtimeService.javaRedeployStatus(clientId);
-    }
-
-    private static boolean toBool(Object o, boolean fallback) {
-        if (o instanceof Boolean) {
-            return (Boolean) o;
-        }
-        if (o != null) {
-            String s = String.valueOf(o).trim();
-            if ("true".equalsIgnoreCase(s)) {
-                return true;
-            }
-            if ("false".equalsIgnoreCase(s)) {
-                return false;
-            }
-        }
-        return fallback;
     }
 }

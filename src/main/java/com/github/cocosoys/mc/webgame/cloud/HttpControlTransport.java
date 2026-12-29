@@ -1,6 +1,5 @@
 package com.github.cocosoys.mc.webgame.cloud;
 
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -51,7 +50,7 @@ public final class HttpControlTransport implements ControlTransport {
             }
             int code = conn.getResponseCode();
             InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String text = readAll(is);
+            String text = CloudHttp.readAll(is, 0);
             if (code >= 400 && (text == null || text.isEmpty())) {
                 throw new TransportException("HTTP " + code);
             }
@@ -59,20 +58,6 @@ public final class HttpControlTransport implements ControlTransport {
         } finally {
             conn.disconnect();
         }
-    }
-
-    private static String readAll(InputStream is) throws Exception {
-        if (is == null) {
-            return "";
-        }
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = is.read(buf)) > 0) {
-            out.write(buf, 0, n);
-        }
-        is.close();
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     /** 内部异常：只为了让 4xx 的响应带上状态码，不对外暴露。 */

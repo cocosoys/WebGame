@@ -1,26 +1,17 @@
 package com.github.cocosoys.mc.webgame.web.cloud;
 
+import com.github.cocosoys.mc.webgame.cloud.CloudHttp;
 import com.github.cocosoys.mc.webgame.spring.entity.CloudClient;
-import com.github.cocosoys.mc.webgame.spring.support.CloudTrustStore;
+import com.github.cocosoys.mc.webgame.spring.support.CloudTls;
+import com.github.cocosoys.mc.webgame.spring.support.CloudTlsConfig;
 
-import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSession;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -33,9 +24,9 @@ import java.util.regex.Pattern;
  *   <li>body 固定 {@code {}}</li>
  * </ul>
  *
- * <p>TLS 策略与健康探针一致：优先使用 {@code cloud.probe.trust-store} 独立信任库，
- * 未配置时退回 JVM 默认信任库；只有 {@code cloud.probe.trust-all=true} 才跳过证书链
- * 与主机名校验。</p>
+ * <p>TLS 策略与健康探针共用 {@link CloudTls}：优先使用 {@code cloud.probe.trust-store}
+ * 独立信任库，未配置时退回 JVM 默认信任库；只有 {@code cloud.probe.trust-all=true}
+ * 才跳过证书链与主机名校验。</p>
  */
 public final class CloudControlClient {
 
@@ -43,14 +34,6 @@ public final class CloudControlClient {
     private static final Pattern OK_RE = Pattern.compile("\"ok\"\\s*:\\s*(true|false)");
     private static final Pattern ERROR_RE = Pattern.compile("\"error\"\\s*:\\s*\"([^\"]*)\"");
     private static final int TIMEOUT_MS = 15_000;
-
-    private static final SSLSocketFactory TRUST_ALL = buildTrustAll();
-    private static final HostnameVerifier TRUST_ALL_HOST = new HostnameVerifier() {
-        @Override
-        public boolean verify(String hostname, SSLSession session) {
-            return true;
-        }
-    };
 
     private CloudControlClient() {
     }
@@ -83,7 +66,7 @@ public final class CloudControlClient {
 
     /** 重启云机上的游戏进程（由 cloud-stream 的 control 路由执行）。 */
     public static Result restart(CloudClient c, boolean trustAll) {
-        return restart(c, trustAll, "", "", "");
+        return restart(c, new CloudTlsConfig(trustAll, "", "", ""));
     }
 
     /**
@@ -91,6 +74,11 @@ public final class CloudControlClient {
      */
     public static Result restart(CloudClient c, boolean trustAll,
                                  String trustStorePath, String trustStorePassword, String trustStoreType) {
+        return restart(c, new CloudTlsConfig(trustAll, trustStorePath, trustStorePassword, trustStoreType));
+    }
+
+    /** 重启云机上的游戏进程；TLS 策略由调用方统一传入。 */
+    public static Result restart(CloudClient c, CloudTlsConfig tlsConfig) {
         if (c == null) {
             return new Result(false, 0, "云机记录为空");
         }
@@ -103,9 +91,8 @@ public final class CloudControlClient {
         if (key.isEmpty()) {
             return new Result(false, 0, "云机未登记共享密钥");
         }
-        String base = (c.isTls() ? "https://" : "http://") + bracket(ip) + ":" + port;
-        return control(base, "game/restart", "{}", key,
-                trustAll, trustStorePath, trustStorePassword, trustStoreType);
+        String base = (c.isTls() ? "https://" : "http://") + CloudHttp.bracket(ip) + ":" + port;
+        return control(base, "game/restart", "{}", key, tlsConfig);
     }
 
     /**
@@ -122,8 +109,14 @@ public final class CloudControlClient {
     public static Result control(String base, String action, String json, String key,
                                  boolean trustAll,
                                  String trustStorePath, String trustStorePassword, String trustStoreType) {
-        return exchange("POST", base, action, json, key, trustAll,
-                trustStorePath, trustStorePassword, trustStoreType);
+        return control(base, action, json, key,
+                new CloudTlsConfig(trustAll, trustStorePath, trustStorePassword, trustStoreType));
+    }
+
+    /** 发一条任意控制指令；TLS 策略由调用方统一传入。 */
+    public static Result control(String base, String action, String json, String key,
+                                 CloudTlsConfig tlsConfig) {
+        return exchange("POST", base, action, json, key, tlsConfig);
     }
 
     /**
@@ -135,13 +128,18 @@ public final class CloudControlClient {
     public static Result control(CloudClient c, String action, String json,
                                  boolean trustAll,
                                  String trustStorePath, String trustStorePassword, String trustStoreType) {
+        return control(c, action, json,
+                new CloudTlsConfig(trustAll, trustStorePath, trustStorePassword, trustStoreType));
+    }
+
+    /** 对一台已登记的云机发控制指令；TLS 策略由调用方统一传入。 */
+    public static Result control(CloudClient c, String action, String json, CloudTlsConfig tlsConfig) {
         String base = baseOf(c);
         if (base == null) {
             return new Result(false, 0, baseError(c));
         }
         String key = c.getCloudKey() == null ? "" : c.getCloudKey();
-        return control(base, action, json, key, trustAll,
-                trustStorePath, trustStorePassword, trustStoreType);
+        return control(base, action, json, key, tlsConfig);
     }
 
     /**
@@ -153,13 +151,18 @@ public final class CloudControlClient {
      */
     public static Result fetch(CloudClient c, String action, boolean trustAll,
                                String trustStorePath, String trustStorePassword, String trustStoreType) {
+        return fetch(c, action,
+                new CloudTlsConfig(trustAll, trustStorePath, trustStorePassword, trustStoreType));
+    }
+
+    /** 读一条只读控制端点；TLS 策略由调用方统一传入。 */
+    public static Result fetch(CloudClient c, String action, CloudTlsConfig tlsConfig) {
         String base = baseOf(c);
         if (base == null) {
             return new Result(false, 0, baseError(c));
         }
         String key = c.getCloudKey() == null ? "" : c.getCloudKey();
-        return exchange("GET", base, action, "", key, trustAll,
-                trustStorePath, trustStorePassword, trustStoreType);
+        return exchange("GET", base, action, "", key, tlsConfig);
     }
 
     /** {@code http(s)://host:port}，配置不全时返回 null（原因见 {@link #baseError}）。 */
@@ -172,7 +175,7 @@ public final class CloudControlClient {
         if (ip.isEmpty() || port <= 0 || port > 65535) {
             return null;
         }
-        return (c.isTls() ? "https://" : "http://") + bracket(ip) + ":" + port;
+        return (c.isTls() ? "https://" : "http://") + CloudHttp.bracket(ip) + ":" + port;
     }
 
     private static String baseError(CloudClient c) {
@@ -180,8 +183,7 @@ public final class CloudControlClient {
     }
 
     private static Result exchange(String method, String base, String action, String json, String key,
-                                   boolean trustAll,
-                                   String trustStorePath, String trustStorePassword, String trustStoreType) {
+                                   CloudTlsConfig tlsConfig) {
         if (base == null || base.trim().isEmpty()) {
             return new Result(false, 0, "地址为空");
         }
@@ -193,19 +195,8 @@ public final class CloudControlClient {
         try {
             String url = root + "/api/v1/control/" + action;
             conn = (HttpURLConnection) new URL(url).openConnection();
-            if (conn instanceof HttpsURLConnection && trustAll) {
-                HttpsURLConnection https = (HttpsURLConnection) conn;
-                if (TRUST_ALL != null) {
-                    https.setSSLSocketFactory(TRUST_ALL);
-                }
-                https.setHostnameVerifier(TRUST_ALL_HOST);
-            } else if (conn instanceof HttpsURLConnection) {
-                SSLSocketFactory factory = CloudTrustStore.factory(
-                        trustStorePath, trustStorePassword, trustStoreType);
-                if (factory != null) {
-                    ((HttpsURLConnection) conn).setSSLSocketFactory(factory);
-                    // 不覆盖主机名校验：证书 SAN 必须匹配云机地址。
-                }
+            if (conn instanceof HttpsURLConnection) {
+                CloudTls.apply((HttpsURLConnection) conn, tlsConfig);
             }
             boolean get = "GET".equals(method);
             conn.setRequestMethod(get ? "GET" : "POST");
@@ -230,12 +221,13 @@ public final class CloudControlClient {
                 }
             }
             int code = conn.getResponseCode();
-            String body = readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            String body = CloudHttp.readAll(code >= 400 ? conn.getErrorStream() : conn.getInputStream(),
+                    CloudHttp.DEFAULT_MAX_BYTES);
             if (code < 200 || code >= 300) {
                 return new Result(false, code, "HTTP " + code + (body.isEmpty() ? "" : "：" + body), body);
             }
-            String err = group(ERROR_RE, body);
-            String okFlag = group(OK_RE, body);
+            String err = CloudHttp.firstGroup(ERROR_RE, body);
+            String okFlag = CloudHttp.firstGroup(OK_RE, body);
             if ("false".equals(okFlag)) {
                 return new Result(false, code, err.isEmpty() ? "控制端返回 ok=false" : err, body);
             }
@@ -244,13 +236,7 @@ public final class CloudControlClient {
             }
             return new Result(true, code, "", body);
         } catch (Throwable t) {
-            String msg = t.getClass().getSimpleName();
-            if (t.getMessage() != null && !t.getMessage().isEmpty()) {
-                msg += ": " + t.getMessage();
-            }
-            if (msg.contains("PKIX") || msg.toLowerCase(java.util.Locale.ROOT).contains("certificate")) {
-                msg = "TLS 证书校验失败：" + msg;
-            }
+            String msg = CloudTls.errorSummary(t);
             LOG.log(Level.FINE, "云机控制指令失败: " + msg);
             return new Result(false, 0, msg);
         } finally {
@@ -260,59 +246,6 @@ public final class CloudControlClient {
                 } catch (Throwable ignored) {
                 }
             }
-        }
-    }
-
-    private static String readAll(InputStream in) throws Exception {
-        if (in == null) {
-            return "";
-        }
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (InputStream is = in) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = is.read(buf)) > 0) {
-                out.write(buf, 0, n);
-                if (out.size() > 64 * 1024) {
-                    break;
-                }
-            }
-        }
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    private static String group(Pattern p, String body) {
-        Matcher m = p.matcher(body == null ? "" : body);
-        return m.find() ? m.group(1) : "";
-    }
-
-    private static String bracket(String host) {
-        if (host.startsWith("[") || host.indexOf(':') < 0) {
-            return host;
-        }
-        return "[" + host + "]";
-    }
-
-    private static SSLSocketFactory buildTrustAll() {
-        try {
-            SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, new TrustManager[]{new X509TrustManager() {
-                @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public X509Certificate[] getAcceptedIssuers() {
-                    return new X509Certificate[0];
-                }
-            }}, new SecureRandom());
-            return ctx.getSocketFactory();
-        } catch (Throwable t) {
-            return null;
         }
     }
 }

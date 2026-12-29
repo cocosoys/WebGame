@@ -4,6 +4,7 @@ import com.dlz.db.annotation.IdType;
 import com.dlz.db.annotation.TableField;
 import com.dlz.db.annotation.TableId;
 import com.dlz.db.annotation.TableName;
+import com.github.cocosoys.mc.webgame.cloud.Ordering;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,7 +19,7 @@ import java.util.List;
  * <p>入口页面与 WS 子路径统一使用自增数字 {@code id}，不再维护独立路由键。</p>
  */
 @TableName("eagler-clients")
-public class ClientVersion {
+public class ClientVersion implements Ordering.Orderable {
 
     /** 内置客户端的 Minecraft/Eagler 版本号（仅版本信息，不是路由 id）。 */
     public static final String BUILTIN_VERSION = "1.12.2";

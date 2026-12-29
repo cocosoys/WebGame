@@ -643,17 +643,10 @@ public final class GameHubPages {
     }
 
     private void tag(WebRegistry.Entry entry) {
-        if (entry != null && entry.tags != null && !entry.tags.contains(TAG)) {
-            entry.tags.add(TAG);
-        }
+        PageTags.tag(entry, TAG);
     }
 
     private void tag(Set<WebRegistry.Entry> entries) {
-        if (entries == null) {
-            return;
-        }
-        for (WebRegistry.Entry e : entries) {
-            tag(e);
-        }
+        PageTags.tag(entries, TAG);
     }
 }

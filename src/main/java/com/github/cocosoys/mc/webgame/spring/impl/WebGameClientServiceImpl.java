@@ -2,6 +2,7 @@ package com.github.cocosoys.mc.webgame.spring.impl;
 
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
 import com.github.cocosoys.mc.webgame.WebGame;
+import com.github.cocosoys.mc.webgame.cloud.Ordering;
 import com.github.cocosoys.mc.webgame.data.WebGameDataStore;
 import com.github.cocosoys.mc.webgame.spring.entity.ClientVersion;
 import com.github.cocosoys.mc.webgame.spring.entity.ClientPackage;
@@ -22,6 +23,10 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+
+import static com.github.cocosoys.mc.webgame.cloud.Values.str;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toBool;
+import static com.github.cocosoys.mc.webgame.cloud.Values.toInt;
 
 /**
  * 客户端版本管理实现。
@@ -144,22 +149,8 @@ public class WebGameClientServiceImpl implements WebGameClientService {
             if (ids == null || ids.isEmpty()) {
                 return AjaxResult.error("排序列表不能为空");
             }
-            List<String> applied = new ArrayList<>();
-            int next = 0;
-            for (String id : ids) {
-                ClientVersion v = id == null ? null : versions.get(id);
-                if (v == null || applied.contains(id)) {
-                    continue;
-                }
-                v.setOrder(next++);
-                applied.add(id);
-            }
             // 未出现在提交列表中的版本按当前顺序追加，避免序号冲突
-            for (ClientVersion v : versions()) {
-                if (!applied.contains(v.getId())) {
-                    v.setOrder(next++);
-                }
-            }
+            Ordering.applyReorder(ids, versions, versions());
             save();
             publishPages();
             Map<String, Object> data = new HashMap<>();
@@ -484,27 +475,8 @@ public class WebGameClientServiceImpl implements WebGameClientService {
         if (version == null || ClientVersion.isUrl(version.getPath())) {
             return null;
         }
-        String path = version.getPath().trim();
-        if (path.isEmpty()) {
-            return null;
-        }
-        File file = new File(path);
-        if (file.isAbsolute()) {
-            return file.isFile() ? file : null;
-        }
-        File inData = new File(plugin.getDataFolder(), path);
-        if (inData.isFile()) {
-            return inData;
-        }
-        File dataDir = plugin.getDataFolder();
-        File serverRoot = dataDir.getParentFile() == null ? null : dataDir.getParentFile().getParentFile();
-        if (serverRoot != null) {
-            File inServer = new File(serverRoot, path);
-            if (inServer.isFile()) {
-                return inServer;
-            }
-        }
-        return null;
+        return com.github.cocosoys.mc.webgame.cloud.ClientFileResolver.resolve(
+                plugin.getDataFolder(), version.getPath());
     }
 
     /** URL 条目始终视为可用；本地条目要求文件存在。 */
@@ -691,30 +663,8 @@ public class WebGameClientServiceImpl implements WebGameClientService {
         return ClientVersion.SOURCE_LOCAL;
     }
 
-    private static Boolean toBool(Object o) {
-        if (o instanceof Boolean) {
-            return (Boolean) o;
-        }
-        if (o != null) {
-            String s = String.valueOf(o).trim();
-            if ("true".equalsIgnoreCase(s)) {
-                return Boolean.TRUE;
-            }
-            if ("false".equalsIgnoreCase(s)) {
-                return Boolean.FALSE;
-            }
-        }
-        return null;
-    }
-
     private int maxOrder() {
-        int max = -1;
-        for (ClientVersion v : versions.values()) {
-            if (v.getOrder() > max) {
-                max = v.getOrder();
-            }
-        }
-        return max;
+        return Ordering.maxOrder(versions.values());
     }
 
     private ClientVersion byId(String id) {
@@ -759,20 +709,4 @@ public class WebGameClientServiceImpl implements WebGameClientService {
         return best == null ? "" : best.getId();
     }
 
-    private static int toInt(Object o, int fallback) {
-        if (o instanceof Number) {
-            return ((Number) o).intValue();
-        }
-        if (o != null) {
-            try {
-                return Integer.parseInt(String.valueOf(o).trim());
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return fallback;
     }
-
-    private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o);
-    }
-}
