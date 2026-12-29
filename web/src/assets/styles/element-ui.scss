@@ -90,3 +90,10 @@
   .el-submenu__icon-arrow {
   display: none;
 }
+
+// main.js 在 wujie 下把 popper 留在触发元素内部（不 append 到 body，配合 forceAbsolute
+// 修正坐标系偏移）；Element 的 .el-card 默认 overflow: hidden，会把卡片内 el-select 的
+// 下拉选项裁掉。放开卡片裁剪，让下拉层能完整展示。
+.el-card {
+  overflow: visible;
+}

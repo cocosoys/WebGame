@@ -438,20 +438,34 @@ public class CloudClientServiceImpl implements CloudClientService {
         if (!learned.isEmpty()) {
             return learned;
         }
-        // 回退：云机实例若由会话 agent 直管（cloud-stream clients 列表为空），不会上报 report_base，
-        // 导致 Paper 重启后 packageBase 恒为空、上传制品的下载地址生成为空。此时使用 config.yml 的 tunnel.public-base。
-        String raw = plugin.getWebGameConfig() == null ? "" : plugin.getWebGameConfig().getPublicBase();
-        if (raw == null) {
+        // 回退：云机实例若由会话 agent 直管（cloud-stream 客户端列表为空），不会上报 report_base，
+        // 且 config.yml 的 tunnel.public-base 常留空（默认由插件自动探测公网/内网地址），
+        // 这里复用 getPublicOrigin（自动选 IPv4 + 按 SOYS 网关 TLS 策略切 https），
+        // 否则上传制品的下载地址会生成空串。
+        WebGameConfig cfg = plugin.getWebGameConfig();
+        if (cfg == null) {
             return "";
         }
-        raw = raw.trim();
-        if (!(raw.startsWith("http://") || raw.startsWith("https://"))) {
+        int port = 0;
+        try {
+            if (plugin.getServer() != null) {
+                port = plugin.getServer().getPort();
+            }
+        } catch (Throwable ignored) {
+            // 取不到端口时交给 getPublicOrigin 的兜底分支（至少仍带 scheme/host）
+        }
+        String origin = cfg.getPublicOrigin(port);
+        if (origin == null) {
             return "";
         }
-        while (raw.endsWith("/")) {
-            raw = raw.substring(0, raw.length() - 1);
+        origin = origin.trim();
+        if (!(origin.startsWith("http://") || origin.startsWith("https://"))) {
+            return "";
         }
-        return raw;
+        while (origin.endsWith("/")) {
+            origin = origin.substring(0, origin.length() - 1);
+        }
+        return origin;
     }
 
     @Override
