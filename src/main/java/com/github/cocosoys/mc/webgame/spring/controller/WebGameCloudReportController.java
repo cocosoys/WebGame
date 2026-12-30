@@ -158,6 +158,23 @@ public class WebGameCloudReportController {
         return play.onRemoteProgress(clientId, key, toJson(payload));
     }
 
+    /** 云机主动推送 Java 运行时下发进度：{@code POST /cloud/runtime-progress}。 */
+    @ApiName("云机 Java 运行时进度上报")
+    @PostMapping("/runtime-progress")
+    public AjaxResult runtimeProgress(@RequestBody Map<String, Object> body) {
+        Map<String, Object> payload = body == null ? new LinkedHashMap<>() : body;
+        Object id = payload.get("clientId");
+        String clientId = id == null ? "" : String.valueOf(id).trim();
+        if (clientId.isEmpty()) {
+            return AjaxResult.error("缺少 clientId");
+        }
+        com.github.cocosoys.mc.webgame.spring.service.CloudRuntimeService rt = plugin.getCloudRuntimeService();
+        if (rt == null) {
+            return AjaxResult.error("云游戏运行参数服务未就绪");
+        }
+        return rt.onRuntimeProgress(clientId, CloudRequestHeaders.cloudKey(), payload);
+    }
+
     /** 把上报体重新序列化成 agent 约定的固定字段，避免把任意 body 透传进服务层。 */
     private String toJson(Map<String, Object> payload) {
         StringBuilder sb = new StringBuilder("{");

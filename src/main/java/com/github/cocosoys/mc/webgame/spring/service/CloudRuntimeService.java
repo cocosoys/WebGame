@@ -42,8 +42,21 @@ public interface CloudRuntimeService {
     /** 查询云机 resources/java 目录下已安装的 JDK 与下发进度。 */
     AjaxResult queryAgentJava(String clientId);
 
-    /** 把 ERP 中 type=java 的运行时制品下发安装到云机 resources/java/jdk-<major>。 */
-    AjaxResult deployJava(String clientId, String packageId, boolean force);
+    /**
+     * 把 ERP 中 type=java 的运行时制品下发安装到云机 resources/java/jdk-&lt;major&gt;。
+     *
+     * @param mode 本地制品下发方式：{@code push}（方案 A，服务端经 8090 推送）或
+     *             {@code temp-url}（方案 B，签发临时下载链接由云机拉取）；缺省 push
+     */
+    AjaxResult deployJava(String clientId, String packageId, boolean force, String mode);
+
+    /** 兼容旧调用：固定使用方案 A（服务端推送）。 */
+    default AjaxResult deployJava(String clientId, String packageId, boolean force) {
+        return deployJava(clientId, packageId, force, "push");
+    }
+
+    /** 云机 agent 主动回报 Java 运行时下发进度（方案 B 拉取 / 安装阶段）。 */
+    AjaxResult onRuntimeProgress(String clientId, String cloudKey, Map<String, Object> body);
 
     /** 查询云机 Java 运行时下发进度。 */
     AjaxResult javaRedeployStatus(String clientId);

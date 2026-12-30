@@ -2,9 +2,11 @@ package com.github.cocosoys.mc.webgame.web.cloud;
 
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
 import com.github.cocosoys.mc.webgame.WebGame;
+import com.github.cocosoys.mc.webgame.cloud.CloudAgentUploader;
 import com.github.cocosoys.mc.webgame.config.WebGameConfig;
 import com.github.cocosoys.mc.webgame.spring.entity.CloudClient;
 import com.github.cocosoys.mc.webgame.spring.entity.ClientPackage;
+import com.github.cocosoys.mc.webgame.spring.entity.CloudDeployTask;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import com.github.cocosoys.mc.webgame.spring.service.ClientPackageService;
 import com.github.cocosoys.mc.webgame.spring.support.CloudTlsConfig;
@@ -13,6 +15,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -131,6 +134,8 @@ public final class CloudPlayService {
         public volatile long updatedAt;
         public volatile long finishedAt;
         public volatile String error = "";
+        /** 当前阶段说明（上传/校验/解压/切换目录）。 */
+        public volatile String detail = "";
         /** 只保留直链的 host，不带 query，避免带签名参数落进 VO/日志。 */
         public volatile String urlHost = "";
     }
@@ -340,7 +345,7 @@ public final class CloudPlayService {
             ClientPackage pkg = desiredPackage(c);
             if (pkg != null && pkg.isEnabled()) {
                 String url = packages.urlOf(pkg);
-                if (!url.isEmpty()) {
+                if (!url.isEmpty() || localPackageFile(pkg) != null) {
                     wantVersion = pkg.getVersion();
                     pkgUrl = url;
                     pkgSha = pkg.getSha256();
@@ -362,12 +367,20 @@ public final class CloudPlayService {
                 if (resp != null && resp.contains("\"needRedeploy\":true")) {
                     // 代理拒绝在 prepare 里同步下 200MB：把它转成后台下发，人先看到"正在更新"
                     ClientPackage needPkg = desiredPackage(c);
-                    if (needPkg != null) {
-                        String needUrl = packages.urlOf(needPkg);
-                        if (!needUrl.isEmpty()) {
-                            startAsyncUpdate(c, needPkg.getId(), needPkg.getVersion(), needUrl,
-                                    needPkg.getSha256(), needPkg.getTargetDir());
-                            return AjaxResult.error("客户端正在更新，请稍后重试（进度可在 ERP 云客户端页查看）");
+                    if (needPkg != null && needPkg.isEnabled()) {
+                        if (localPackageFile(needPkg) != null) {
+                            String pushErr = startPushUpdateLocal(c, needPkg);
+                            if (pushErr == null) {
+                                return AjaxResult.error("客户端正在更新，请稍后重试（进度可在 ERP 云客户端页查看）");
+                            }
+                            LOG.warning("客户端 " + c.getId() + " 自动推送准备失败：" + pushErr);
+                        } else {
+                            String needUrl = packages.urlOf(needPkg);
+                            if (!needUrl.isEmpty()) {
+                                startAsyncUpdate(c, needPkg.getId(), needPkg.getVersion(), needUrl,
+                                        needPkg.getSha256(), needPkg.getTargetDir());
+                                return AjaxResult.error("客户端正在更新，请稍后重试（进度可在 ERP 云客户端页查看）");
+                            }
                         }
                     }
                 }
@@ -466,6 +479,7 @@ public final class CloudPlayService {
             return "ok";
         }
         String url = packages.urlOf(pkg);
+        File localFile = localPackageFile(pkg);
         Long started = updatingClients.get(c.getId());
         if (started != null) {
             // 超时按"最后一次进展"算：209MB 在慢链路上要几十分钟，按开始时间算会误判
@@ -490,9 +504,16 @@ public final class CloudPlayService {
         if (local.equalsIgnoreCase(expected)) {
             return "ok";
         }
+        if (localFile != null) {
+            String pushErr = startPushUpdateLocal(c, pkg);
+            if (pushErr != null) {
+                return "err:" + pushErr;
+            }
+            return "updating";
+        }
         if (url.isEmpty()) {
             return "err:客户端版本/sha 不符（期望 " + want + "，实际 " + local
-                    + "），且该制品没有可用的下载地址（直链为空，或尚未上报 WebGame 基址）";
+                    + "），且该制品没有可用的本地文件或直链地址";
         }
         startAsyncUpdate(c, pkg.getId(), want, url, pkg.getSha256(), pkg.getTargetDir());
         return "updating";
@@ -630,6 +651,376 @@ public final class CloudPlayService {
         });
     }
 
+    private CloudDeployTaskService taskService() {
+        return plugin.getCloudDeployTaskService();
+    }
+
+    /** 本地上传的云客户端包文件；外部直链或文件缺失返回 null。 */
+    private File localPackageFile(ClientPackage pkg) {
+        if (pkg == null || pkg.isExternal()) {
+            return null;
+        }
+        String rel = pkg.getFile();
+        if (rel == null || rel.trim().isEmpty()) {
+            return null;
+        }
+        File f = new File(new File(plugin.getDataFolder(), "packages"), rel.trim());
+        return f.isFile() ? f : null;
+    }
+
+    private static String normalizeDeployMode(String mode) {
+        String s = mode == null ? "" : mode.trim().toLowerCase();
+        if ("temp-url".equals(s) || "temp_url".equals(s) || "tempurl".equals(s) || "url".equals(s)) {
+            return CloudDeployTask.MODE_TEMP_URL;
+        }
+        return CloudDeployTask.MODE_PUSH;
+    }
+
+    /**
+     * 方案 B 客户端下发：签发临时下载链接，交给云机 agent 后台拉取安装（不挂静态资源）。
+     *
+     * @return null 表示已受理；否则返回可直接展示的错误原因
+     */
+    private String startTempUrlUpdateLocal(CloudClient c, ClientPackage pkg) {
+        File file = localPackageFile(pkg);
+        if (file == null) {
+            return "本机制品文件不存在：" + (pkg == null ? "" : pkg.getFile());
+        }
+        String sha = pkg.getSha256() == null ? "" : pkg.getSha256().trim().toLowerCase();
+        if (!sha.matches("[0-9a-f]{64}")) {
+            return "该客户端制品缺少有效的 sha256 指纹，请重新上传或补充指纹后再下发";
+        }
+        String want = pkg.getVersion() == null ? "" : pkg.getVersion().trim();
+        if (want.isEmpty()) {
+            return "客户端包没有版本号，无法比对";
+        }
+        CloudDeployTaskService tasks = taskService();
+        if (tasks == null) {
+            return "服务端下发任务服务未就绪，请查看服务端日志";
+        }
+        CloudArtifactTokenService tokenSvc = plugin.getCloudArtifactTokenService();
+        if (tokenSvc == null) {
+            return "临时下载链接服务未就绪，请查看服务端日志";
+        }
+        String clientId = c.getId();
+        CloudDeployTask active = tasks.active(clientId, CloudDeployTask.KIND_CLIENT);
+        if (active != null) {
+            return "该云机已有客户端下发任务进行中（任务 #" + active.getId() + "）";
+        }
+        long now = System.currentTimeMillis();
+        UpdateProgress pr = new UpdateProgress();
+        pr.state = CloudDeployTask.STATE_QUEUED;
+        pr.version = want;
+        pr.urlHost = "临时下载链接";
+        pr.detail = "正在签发临时下载链接";
+        pr.startedAt = pr.updatedAt = now;
+        progressByClient.put(clientId, pr);
+        progressPackages.put(clientId, pkg.getId());
+        updatingClients.put(clientId, now);
+        updateErrors.remove(clientId);
+
+        CloudDeployTask task;
+        try {
+            task = tasks.create(clientId, CloudDeployTask.KIND_CLIENT, pkg, file,
+                    want, 0, pkg.getTargetDir(), c.getIp(), CloudDeployTask.MODE_TEMP_URL);
+        } catch (Throwable t) {
+            updatingClients.remove(clientId);
+            progressByClient.remove(clientId);
+            progressPackages.remove(clientId);
+            return "创建客户端下发任务失败：" + t.getMessage();
+        }
+        String taskId = String.valueOf(task.getId());
+        CloudArtifactTokenService.Grant grant;
+        try {
+            grant = tokenSvc.issue(taskId, clientId, CloudDeployTask.KIND_CLIENT, file, sha, file.getName());
+        } catch (Throwable t) {
+            updatingClients.remove(clientId);
+            failClientUpdate(clientId, taskId, "签发临时下载链接失败：" + t.getMessage());
+            return "签发临时下载链接失败：" + t.getMessage();
+        }
+        String json = "{\"url\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(grant.url) + "\""
+                + ",\"sha256\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(sha) + "\""
+                + ",\"version\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(want) + "\""
+                + ",\"targetDir\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(
+                        pkg.getTargetDir() == null ? "" : pkg.getTargetDir()) + "\""
+                + ",\"clientId\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(clientId) + "\""
+                + ",\"taskId\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(taskId) + "\"}";
+        try {
+            String resp = transport.request(controlEndpoint(c), "/client/redeploy", "POST", json, c.getCloudKey(), 8_000L);
+            if (!ok(resp)) {
+                String agentErr = field(resp, "error");
+                tokenSvc.revokeTask(taskId);
+                String msg = "云机未接受临时下载任务："
+                        + (agentErr.isEmpty() ? "agent 返回失败" : agentErr);
+                failClientUpdate(clientId, taskId, msg);
+                return msg;
+            }
+            tasks.markState(taskId, CloudDeployTask.STATE_QUEUED,
+                    "已下发临时下载链接（有效期 " + grant.ttlSeconds + " 秒），等待云机拉取");
+            UpdateProgress cur = progressByClient.computeIfAbsent(clientId, k -> new UpdateProgress());
+            cur.state = CloudDeployTask.STATE_QUEUED;
+            cur.version = want;
+            cur.urlHost = "临时下载链接";
+            cur.detail = "已下发临时下载链接，等待云机拉取";
+            cur.updatedAt = System.currentTimeMillis();
+            LOG.info("客户端 " + clientId + " 创建临时下载任务 #" + taskId + "：" + want
+                    + "（" + file.length() + " 字节，有效期 " + grant.ttlSeconds + " 秒）");
+            return null;
+        } catch (Throwable t) {
+            tokenSvc.revokeTask(taskId);
+            String msg = "云机未接受临时下载任务：" + t.getMessage();
+            failClientUpdate(clientId, taskId, msg);
+            return msg;
+        }
+    }
+
+    /**
+     * 本地上传的云客户端包：不挂静态 URL，服务端后台把文件经 8090 流式推给云机 agent。
+     *
+     * @return null 表示任务已创建；否则返回可直接展示的错误原因
+     */
+    private String startPushUpdateLocal(CloudClient c, ClientPackage pkg) {
+        File file = localPackageFile(pkg);
+        if (file == null) {
+            return "本机制品文件不存在：" + (pkg == null ? "" : pkg.getFile());
+        }
+        String sha = pkg.getSha256() == null ? "" : pkg.getSha256().trim().toLowerCase();
+        if (!sha.matches("[0-9a-f]{64}")) {
+            return "该客户端制品缺少有效的 sha256 指纹，请重新上传或补充指纹后再下发";
+        }
+        String want = pkg.getVersion() == null ? "" : pkg.getVersion().trim();
+        if (want.isEmpty()) {
+            return "客户端包没有版本号，无法比对";
+        }
+        CloudDeployTaskService tasks = taskService();
+        if (tasks == null) {
+            return "服务端下发任务服务未就绪，请查看服务端日志";
+        }
+        String clientId = c.getId();
+        CloudDeployTask active = tasks.active(clientId, CloudDeployTask.KIND_CLIENT);
+        if (active != null) {
+            return "该云机已有客户端下发任务进行中（任务 #" + active.getId() + "）";
+        }
+        long now = System.currentTimeMillis();
+        UpdateProgress pr = new UpdateProgress();
+        pr.state = CloudDeployTask.STATE_QUEUED;
+        pr.version = want;
+        pr.urlHost = "主动推送";
+        pr.detail = "任务已创建";
+        pr.startedAt = pr.updatedAt = now;
+        progressByClient.put(clientId, pr);
+        progressPackages.put(clientId, pkg.getId());
+        updatingClients.put(clientId, now);
+        updateErrors.remove(clientId);
+
+        CloudDeployTask task;
+        try {
+            task = tasks.create(clientId, CloudDeployTask.KIND_CLIENT, pkg, file,
+                    want, 0, pkg.getTargetDir(), c.getIp());
+        } catch (Throwable t) {
+            updatingClients.remove(clientId);
+            progressByClient.remove(clientId);
+            progressPackages.remove(clientId);
+            return "创建客户端下发任务失败：" + t.getMessage();
+        }
+        final String taskId = String.valueOf(task.getId());
+        LOG.info("客户端 " + clientId + " 创建本地下发任务 #" + taskId + "：" + want + "（" + file.length() + " 字节）");
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, new Runnable() {
+            @Override
+            public void run() {
+                pushClientToAgent(c, pkg, file, sha, want, taskId);
+            }
+        });
+        return null;
+    }
+
+    private void pushClientToAgent(final CloudClient c, final ClientPackage pkg, final File file,
+                                   final String sha, final String want, final String taskId) {
+        final String clientId = c.getId();
+        final CloudDeployTaskService tasks = taskService();
+        if (tasks == null) {
+            return;
+        }
+        final long total = file.length();
+        final com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint control = controlEndpoint(c);
+        tasks.markState(taskId, CloudDeployTask.STATE_UPLOADING, "正在上传到云机 agent");
+        syncLocalProgress(clientId, want, CloudDeployTask.STATE_UPLOADING, "正在上传到云机 agent",
+                0, total, 0, 0);
+        tasks.progress(taskId, 0, total, 0);
+        try {
+            String q = "/client/upload?version=" + URLEncoder.encode(want, "UTF-8")
+                    + "&targetDir=" + URLEncoder.encode(pkg.getTargetDir() == null ? "" : pkg.getTargetDir(), "UTF-8")
+                    + "&sha256=" + sha
+                    + "&clientId=" + URLEncoder.encode(clientId, "UTF-8");
+            String resp = CloudAgentUploader.uploadFile(control, q, file, c.getCloudKey(), 180_000L,
+                    new CloudAgentUploader.ProgressListener() {
+                        @Override
+                        public void onProgress(long sent, long len, long speedBps) {
+                            tasks.progress(taskId, sent, len, speedBps);
+                            long eta = speedBps > 0 && len > sent
+                                    ? Math.min(Integer.MAX_VALUE, (len - sent) / speedBps) : 0;
+                            syncLocalProgress(clientId, want, CloudDeployTask.STATE_UPLOADING,
+                                    "正在上传到云机 agent", sent, len, speedBps, (int) eta);
+                        }
+
+                        @Override
+                        public void onUploaded(long ignored) {
+                            tasks.markState(taskId, CloudDeployTask.STATE_VERIFYING,
+                                    "文件已发送完毕，等待云机校验 SHA-256");
+                            syncLocalProgress(clientId, want, CloudDeployTask.STATE_VERIFYING,
+                                    "文件已发送完毕，等待云机校验 SHA-256", total, total, 0, 0);
+                        }
+                    });
+            Map<String, Object> m = com.github.cocosoys.mc.webgame.cloud.Json.parseObject(resp);
+            if (m == null || !Boolean.TRUE.equals(m.get("ok"))) {
+                throw new java.io.IOException("云机未接受上传：" + CloudAgentUploader.agentError(resp));
+            }
+            tasks.markAgentReceived(taskId);
+            syncLocalProgress(clientId, want, CloudDeployTask.STATE_INSTALLING,
+                    "云机已收齐并校验，正在解压安装", total, total, 0, 0);
+            waitClientInstall(c, control, want, taskId);
+        } catch (Throwable t) {
+            failClientUpdate(clientId, taskId, "客户端包更新失败：" + t.getMessage());
+        }
+    }
+
+    /** 轮询云机安装进度并同步到服务端任务；前端只读服务端进度。 */
+    private void waitClientInstall(CloudClient c, com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint control,
+                                   String version, String taskId) {
+        final String clientId = c.getId();
+        final CloudDeployTaskService tasks = taskService();
+        if (tasks == null) {
+            return;
+        }
+        long deadline = System.currentTimeMillis() + 20L * 60 * 1000;
+        int pollFails = 0;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                String resp = transport.request(control, "/client/redeploy-status", "GET", null,
+                        c.getCloudKey(), 8_000L);
+                if (ok(resp)) {
+                    pollFails = 0;
+                    String st = field(resp, "state");
+                    String err = field(resp, "error");
+                    if ("done".equals(st)) {
+                        tasks.markDone(taskId);
+                        markDone(clientId, "", version);
+                        return;
+                    }
+                    if ("failed".equals(st)) {
+                        failClientUpdate(clientId, taskId,
+                                err.isEmpty() ? "云机安装客户端失败" : "云机安装失败：" + err);
+                        return;
+                    }
+                    if ("idle".equals(st) || st.isEmpty()) {
+                        failClientUpdate(clientId, taskId,
+                                "云机 agent 任务已中断（状态：" + (st.isEmpty() ? "unknown" : st) + "），请重新下发");
+                        return;
+                    }
+                    String detail = "extracting".equals(st) ? "云机正在解压客户端压缩包"
+                            : ("swapping".equals(st) ? "云机正在切换客户端目录"
+                            : ("verifying".equals(st) ? "云机正在校验客户端文件"
+                            : "云机已接收，等待安装"));
+                    tasks.markInstallingDetail(taskId, detail);
+                    UpdateProgress pr = progressByClient.computeIfAbsent(clientId, k -> new UpdateProgress());
+                    pr.state = CloudDeployTask.STATE_INSTALLING;
+                    pr.version = version;
+                    pr.detail = detail;
+                    pr.percent = 100;
+                    pr.speedBps = 0;
+                    pr.etaSec = 0;
+                    pr.updatedAt = System.currentTimeMillis();
+                    if (pr.startedAt == 0) {
+                        pr.startedAt = pr.updatedAt;
+                    }
+                }
+            } catch (Throwable t) {
+                pollFails++;
+                if (pollFails >= 30) {
+                    failClientUpdate(clientId, taskId, "云机已接收文件，但连续无法读取安装进度：" + t.getMessage());
+                    return;
+                }
+            }
+            try {
+                Thread.sleep(1000L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                failClientUpdate(clientId, taskId, "服务端线程被中断，请重新下发");
+                return;
+            }
+        }
+        failClientUpdate(clientId, taskId, "云机安装客户端超时（20 分钟），请查看云机 agent 日志");
+    }
+
+    private void syncLocalProgress(String clientId, String version, String state, String detail,
+                                   long bytes, long total, long speedBps, int etaSec) {
+        long now = System.currentTimeMillis();
+        UpdateProgress pr = progressByClient.computeIfAbsent(clientId, k -> new UpdateProgress());
+        pr.state = state;
+        pr.version = version;
+        pr.detail = detail == null ? "" : detail;
+        pr.bytes = bytes;
+        pr.total = total;
+        pr.percent = total > 0 ? (int) Math.min(100, bytes * 100 / total) : 0;
+        pr.speedBps = speedBps;
+        pr.etaSec = etaSec;
+        pr.error = "";
+        pr.updatedAt = now;
+        if (pr.startedAt == 0) {
+            pr.startedAt = now;
+        }
+        if (!"done".equals(state) && !"failed".equals(state)) {
+            updatingClients.put(clientId, pr.startedAt);
+        }
+    }
+
+    private void failClientUpdate(String clientId, String taskId, String msg) {
+        String message = msg == null || msg.trim().isEmpty() ? "客户端包更新失败" : msg.trim();
+        CloudDeployTaskService tasks = taskService();
+        if (tasks != null && taskId != null) {
+            tasks.markFailed(taskId, message);
+        }
+        long now = System.currentTimeMillis();
+        UpdateProgress cur = progressByClient.computeIfAbsent(clientId, k -> new UpdateProgress());
+        cur.state = "failed";
+        cur.error = message;
+        cur.detail = "下发失败";
+        cur.speedBps = 0;
+        cur.etaSec = 0;
+        cur.finishedAt = cur.updatedAt = now;
+        if (cur.startedAt == 0) {
+            cur.startedAt = now;
+        }
+        updateErrors.put(clientId, message);
+        updatingClients.remove(clientId);
+        progressPackages.remove(clientId);
+        LOG.log(Level.WARNING, "客户端 " + clientId + " " + message);
+    }
+
+    private UpdateProgress fromTask(CloudDeployTask t) {
+        UpdateProgress pr = new UpdateProgress();
+        pr.state = t.getState();
+        pr.version = t.getVersion();
+        pr.bytes = t.getBytes();
+        pr.total = t.getTotal();
+        pr.percent = t.getPercent();
+        pr.speedBps = t.getSpeedBps();
+        pr.etaSec = t.getEtaSec();
+        pr.error = t.getError();
+        pr.detail = t.getDetail();
+        pr.urlHost = CloudDeployTask.MODE_TEMP_URL.equals(t.getMode()) ? "临时下载链接" : "主动推送";
+        long now = System.currentTimeMillis();
+        pr.startedAt = now;
+        pr.updatedAt = now;
+        if (t.isTerminal()) {
+            pr.finishedAt = now;
+            if (CloudDeployTask.STATE_FAILED.equals(t.getState()) && !t.getError().isEmpty()) {
+                updateErrors.put(t.getClientId(), t.getError());
+            }
+        }
+        return pr;
+    }
+
     /**
      * 云机推送 / 服务端拉取到的进度。
      *
@@ -672,7 +1063,7 @@ public final class CloudPlayService {
         }
     }
 
-    /** ERP「刷新进度」：主动向云机拉一次，立刻返回最新状态。 */
+    /** 刷新进度：本地上传的制品读服务端任务；外链旧流程才直接问云机。 */
     public AjaxResult pullProgress(String clientId) {
         CloudClient c = findClient(clientId);
         if (c == null) {
@@ -680,6 +1071,29 @@ public final class CloudPlayService {
         }
         if (!CloudClient.isUrl(c.getPath())) {
             return AjaxResult.error("本地页面条目没有客户端包");
+        }
+        CloudDeployTaskService tasks = taskService();
+        CloudDeployTask latest = tasks == null ? null : tasks.latest(c.getId(), CloudDeployTask.KIND_CLIENT);
+        if (latest != null) {
+            // 方案 B：agent 回调之外再做一次兜底轮询；进度/终态仍以 agent 回报为准
+            if (!latest.isTerminal() && CloudDeployTask.MODE_TEMP_URL.equals(latest.getMode())
+                    && !c.getIp().isEmpty() && c.getPort() > 0 && !c.getCloudKey().isEmpty()) {
+                try {
+                    String resp = transport.request(controlEndpoint(c), "/client/redeploy-status", "GET", null,
+                            c.getCloudKey(), 8_000L);
+                    applyProgress(clientId, resp);
+                    CloudDeployTask fresh = tasks.find(String.valueOf(latest.getId()));
+                    if (fresh != null) latest = fresh;
+                } catch (Throwable t) {
+                    LOG.log(Level.FINE, "兜底读取云机客户端进度失败 " + clientId + ": " + t.getMessage());
+                }
+            }
+            UpdateProgress pr = fromTask(latest);
+            progressByClient.put(c.getId(), pr);
+            if (!latest.isTerminal()) {
+                updatingClients.put(c.getId(), pr.startedAt);
+            }
+            return AjaxResult.success("已刷新进度", progressData(c.getId()));
         }
         if (c.getIp().isEmpty() || c.getPort() <= 0 || c.getCloudKey().isEmpty()) {
             return AjaxResult.error("该机器尚未上报设备地址/密钥");
@@ -696,7 +1110,16 @@ public final class CloudPlayService {
 
     /** ERP 列表用：拿一台机器当前的进度快照（没有则返回 null）。 */
     public UpdateProgress progressOf(String clientId) {
-        return clientId == null ? null : progressByClient.get(clientId);
+        if (clientId == null) {
+            return null;
+        }
+        UpdateProgress pr = progressByClient.get(clientId);
+        if (pr != null) {
+            return pr;
+        }
+        CloudDeployTaskService tasks = taskService();
+        CloudDeployTask t = tasks == null ? null : tasks.latest(clientId, CloudDeployTask.KIND_CLIENT);
+        return t == null ? null : fromTask(t);
     }
 
     private void applyProgress(String clientId, String json) {
@@ -705,7 +1128,8 @@ public final class CloudPlayService {
             return;
         }
         UpdateProgress pr = progressByClient.computeIfAbsent(clientId, k -> new UpdateProgress());
-        if (isTerminal(pr.state) && ("queued".equals(state) || "accepted".equals(state))) {
+        if (isTerminal(pr.state) && ("queued".equals(state) || "accepted".equals(state)
+                || "uploading".equals(state) || "verifying".equals(state) || "installing".equals(state))) {
             // 云机开了新任务：重置这一次的进度
             pr = new UpdateProgress();
             progressByClient.put(clientId, pr);
@@ -737,6 +1161,13 @@ public final class CloudPlayService {
             }
         } else {
             updatingClients.put(clientId, pr.startedAt);
+        }
+        // 云机主动回报进度时同步服务端下发任务（方案 B 拉取与推送安装阶段都靠它推进）
+        CloudDeployTaskService tasks = taskService();
+        CloudDeployTask active = tasks == null ? null : tasks.active(clientId, CloudDeployTask.KIND_CLIENT);
+        if (active != null) {
+            tasks.remoteProgress(String.valueOf(active.getId()), state, pr.bytes, pr.total,
+                    pr.percent, pr.speedBps, pr.error);
         }
     }
 
@@ -784,6 +1215,7 @@ public final class CloudPlayService {
         data.put("speedBps", pr.speedBps);
         data.put("etaSec", pr.etaSec);
         data.put("error", pr.error);
+        data.put("detail", pr.detail);
         data.put("startedAt", pr.startedAt);
         data.put("updatedAt", pr.updatedAt);
         data.put("finishedAt", pr.finishedAt);
@@ -844,6 +1276,11 @@ public final class CloudPlayService {
     }
 
     public AjaxResult pushUpdate(String clientId, String packageId) {
+        return pushUpdate(clientId, packageId, CloudDeployTask.MODE_PUSH);
+    }
+
+    public AjaxResult pushUpdate(String clientId, String packageId, String mode) {
+        String deployMode = normalizeDeployMode(mode);
         CloudClient c = findClient(clientId);
         if (c == null) {
             return AjaxResult.error("云游戏客户端不存在: " + clientId);
@@ -869,19 +1306,45 @@ public final class CloudPlayService {
         }
         String want = pkg.getVersion();
         String url = packages.urlOf(pkg);
+        File local = localPackageFile(pkg);
         if (want.isEmpty()) {
             return AjaxResult.error("客户端包没有版本号，无法比对");
         }
-        if (url.isEmpty()) {
-            return AjaxResult.error("该制品没有可用的下载地址（直链为空，或尚未上报 WebGame 基址）");
+        if (local == null && url.isEmpty()) {
+            return AjaxResult.error("该制品没有可用的本地文件或直链地址");
         }
         // 手动下发是"我就是要现在更新"：先清掉上次的失败记录，否则 ensureClientVersion 会一直拦着
         updateErrors.remove(clientId);
-        startAsyncUpdate(c, pkg.getId(), want, url, pkg.getSha256(), pkg.getTargetDir());
-        directory.setPackageReference(clientId, pkg.getId());
         data.put("updating", true);
         data.put("version", want);
         data.put("packageId", pkg.getId());
+        if (local != null) {
+            String err = CloudDeployTask.MODE_TEMP_URL.equals(deployMode)
+                    ? startTempUrlUpdateLocal(c, pkg)
+                    : startPushUpdateLocal(c, pkg);
+            if (err != null) {
+                return AjaxResult.error(err);
+            }
+            directory.setPackageReference(clientId, pkg.getId());
+            CloudDeployTask latest = taskService() == null ? null
+                    : taskService().latest(clientId, CloudDeployTask.KIND_CLIENT);
+            String taskId = latest == null || latest.getId() == null ? "" : String.valueOf(latest.getId());
+            data.put("mode", deployMode);
+            data.put("taskId", taskId);
+            if (latest != null) {
+                data.put("task", CloudDeployTaskService.toMap(latest));
+                data.put("progress", CloudDeployTaskService.toProgressMap(latest));
+            }
+            if (CloudDeployTask.MODE_TEMP_URL.equals(deployMode)) {
+                return AjaxResult.success("已创建临时下载任务" + (taskId.isEmpty() ? "" : "（任务 #" + taskId + "）")
+                        + "，云机正在后台拉取版本 " + want + " 并安装", data);
+            }
+            return AjaxResult.success("已创建下发任务" + (taskId.isEmpty() ? "" : "（任务 #" + taskId + "）")
+                    + "，正在上传版本 " + want + " 到 " + c.getName(), data);
+        }
+        startAsyncUpdate(c, pkg.getId(), want, url, pkg.getSha256(), pkg.getTargetDir());
+        directory.setPackageReference(clientId, pkg.getId());
+        data.put("mode", "pull");
         data.put("url", url);
         return AjaxResult.success("已开始向 " + c.getName() + " 下发版本 " + want, data);
     }

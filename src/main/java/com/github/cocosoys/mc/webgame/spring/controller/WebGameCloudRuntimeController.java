@@ -83,10 +83,11 @@ public class WebGameCloudRuntimeController {
         String clientId = body == null || body.get("clientId") == null ? "" : String.valueOf(body.get("clientId")).trim();
         String packageId = body == null || body.get("packageId") == null ? "" : String.valueOf(body.get("packageId")).trim();
         boolean force = body != null && toBool(body.get("force"), false);
+        String mode = body == null || body.get("mode") == null ? "push" : String.valueOf(body.get("mode")).trim();
         if (clientId.isEmpty() || packageId.isEmpty()) {
             return AjaxResult.error("缺少 clientId 或 packageId");
         }
-        return runtimeService.deployJava(clientId, packageId, force);
+        return runtimeService.deployJava(clientId, packageId, force, mode);
     }
 
     @ApiName("查询 Java 运行时下发进度")

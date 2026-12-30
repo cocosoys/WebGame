@@ -119,6 +119,11 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         if (p.isEagler()) {
             return WebGameConfig.WEB_PLUGIN_PREFIX + p.getPublicPath();
         }
+        // 本地上传的云游戏客户端包 / Java 运行时不再挂静态资源：只落盘，由服务端经 8090
+        // 推送给目标云机。外部直链在上面已经返回；这里不再拼任何公开下载 URL。
+        if (p.isCloud() || p.isJava()) {
+            return "";
+        }
         String base = plugin.getCloudClientService() == null
                 ? "" : plugin.getCloudClientService().publicBase();
         if (base == null || base.trim().isEmpty()) {

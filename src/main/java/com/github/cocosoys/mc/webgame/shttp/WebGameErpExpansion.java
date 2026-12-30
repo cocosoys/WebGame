@@ -147,7 +147,7 @@ public final class WebGameErpExpansion extends McerpExpansion {
                 controllers.add(new WebGameClientController(plugin.getClientService()));
             }
             if (plugin.getCloudClientService() != null) {
-                controllers.add(new WebGameCloudClientController(plugin.getCloudClientService(),
+                controllers.add(new WebGameCloudClientController(plugin, plugin.getCloudClientService(),
                         plugin.getCloudPlayService()));
             }
             if (plugin.getClientPackageService() != null) {

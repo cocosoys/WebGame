@@ -62,7 +62,7 @@ public class ClientPackageVo {
         this.enabled = p.isEnabled();
         this.source = p.getSource();
         this.notes = p.getNotes();
-        this.url = p.getPublicPath();
+        this.url = (p.isCloud() || p.isJava()) && !p.isExternal() ? "" : p.getPublicPath();
         this.link = p.isLink();
         this.feedUrl = p.getFeedUrl();
         this.sha256Source = p.getSha256Source();

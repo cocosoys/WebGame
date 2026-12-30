@@ -8,6 +8,7 @@ import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestBody;
 import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestMapping;
 import com.github.cocosoys.mc.soyshttpovermc.annotations.RequestParam;
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
+import com.github.cocosoys.mc.webgame.WebGame;
 import com.github.cocosoys.mc.webgame.spring.service.CloudClientService;
 import com.github.cocosoys.mc.webgame.web.cloud.CloudPlayService;
 
@@ -23,12 +24,30 @@ import java.util.Map;
 @RequestMapping("/erp/cloud-clients")
 public class WebGameCloudClientController {
 
+    private final WebGame plugin;
     private final CloudClientService cloudClientService;
     private final CloudPlayService playService;
 
-    public WebGameCloudClientController(CloudClientService cloudClientService, CloudPlayService playService) {
+    public WebGameCloudClientController(WebGame plugin, CloudClientService cloudClientService,
+                                        CloudPlayService playService) {
+        this.plugin = plugin;
         this.cloudClientService = cloudClientService;
         this.playService = playService;
+    }
+
+    /** 本地制品下发方式配置：allowSelectMethod=false 时前端固定用方案 A，不弹选择窗。 */
+    @ApiName("云游戏制品下发配置")
+    @ApiPermission("webgame.erp.cloudclients.list")
+    @GetMapping("/deploy-config")
+    public AjaxResult deployConfig() {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("allowSelectMethod",
+                plugin != null && plugin.getWebGameConfig() != null
+                        && plugin.getWebGameConfig().isCloudDeployAllowSelectMethod());
+        data.put("tempUrlTtlSeconds",
+                plugin != null && plugin.getWebGameConfig() != null
+                        ? plugin.getWebGameConfig().getCloudDeployTempUrlTtlSeconds() : 900);
+        return AjaxResult.success("ok", data);
     }
 
     @ApiName("云游戏客户端列表")
@@ -161,11 +180,12 @@ public class WebGameCloudClientController {
     @ApiPermission("webgame.erp.cloudclients.edit")
     @PostMapping("/push-update")
     public AjaxResult pushUpdate(@RequestParam(name = "id", required = true) String id,
-                                 @RequestParam(name = "packageId", required = false, defaultValue = "") String packageId) {
+                                 @RequestParam(name = "packageId", required = false, defaultValue = "") String packageId,
+                                 @RequestParam(name = "mode", required = false, defaultValue = "push") String mode) {
         if (playService == null) {
             return AjaxResult.error("云游戏会话服务未就绪");
         }
-        return playService.pushUpdate(id, packageId);
+        return playService.pushUpdate(id, packageId, mode);
     }
 
     @ApiName("主动刷新云机下载进度")

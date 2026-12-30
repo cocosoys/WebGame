@@ -351,6 +351,17 @@ public final class WebGameConfig {
                     "1.12.2", "1.12.1", "1.12", "1.11.2", "1.10.2", "1.9.4",
                     "1.8.9", "1.8.8", "1.8", "1.7.10", "1.5.2", "1.16.5", "latest"));
 
+    /** 是否允许 ERP 在下发本地制品前弹窗选择下发方式（方案 A 推送 / 方案 B 临时下载链接）。默认关闭。 */
+    public boolean isCloudDeployAllowSelectMethod() {
+        return plugin.getConfig().getBoolean("cloud.deploy.allow-select-method", false);
+    }
+
+    /** 方案 B 临时下载链接有效期（秒），默认 900，限制在 30–3600。 */
+    public int getCloudDeployTempUrlTtlSeconds() {
+        int n = plugin.getConfig().getInt("cloud.deploy.temp-url-ttl-seconds", 900);
+        return Math.max(30, Math.min(3600, n));
+    }
+
     /** 是否允许玩家在 /cloud/ 选择页自行选择云游戏设备。 */
     public boolean isCloudAllowPlayerSelect() {
         return plugin.getConfig().getBoolean("cloud.allow-player-select", true);

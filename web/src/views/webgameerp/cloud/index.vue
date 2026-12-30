@@ -335,6 +335,45 @@
     </el-dialog>
 
     <el-dialog
+      title="选择下发方式"
+      :visible.sync="deployMethodVisible"
+      width="600px"
+      :close-on-click-modal="false"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="本地制品只保存在服务端，不会挂载成长期静态资源；请按云机与游戏服之间的网络可达性选择下发方式。"
+      />
+      <div class="form-hint" style="margin-bottom: 10px">
+        目标：{{ deployMethodTargetLabel || '—' }}
+      </div>
+      <el-radio-group v-model="deployMethodChoice" style="display: block">
+        <div style="margin-bottom: 12px">
+          <el-radio label="push">服务端推送（推荐）</el-radio>
+          <div class="form-hint" style="margin-left: 24px">
+            服务端创建下发任务，经 8090 控制通道把文件流式推送到云机 agent 并校验 SHA-256；
+            不依赖云机反向访问游戏服端口，也不受 TLS / public-base 配置影响。
+          </div>
+        </div>
+        <div>
+          <el-radio label="temp-url">临时下载链接（云机拉取）</el-radio>
+          <div class="form-hint" style="margin-left: 24px">
+            服务端签发一次性短时效下载链接（默认 {{ deployTempUrlTtlSeconds }} 秒，支持 Range 断点续传），
+            云机 agent 反向访问游戏服下载；任务结束、超时或服务端重启后链接立即失效。
+            适合云机与游戏服分属不同服务器、8090 不可达但仍可访问游戏服 HTTP(S) 的场景。
+          </div>
+        </div>
+      </el-radio-group>
+      <span slot="footer">
+        <el-button size="small" @click="deployMethodVisible = false">取消</el-button>
+        <el-button type="primary" size="small" @click="confirmDeployMethod">确认下发</el-button>
+      </span>
+    </el-dialog>
+
+    <el-dialog
       title="下发客户端更新"
       :visible.sync="pushVisible"
       width="620px"
@@ -539,15 +578,22 @@
                 @click="deployRuntimeJava"
               >下发安装到云机</el-button>
             </div>
+            <div v-if="runtimeDeployPackageId && deployAllowSelectMethod" class="form-hint" style="margin-top: 4px">
+              点击「下发安装到云机」后可选择服务端推送或临时下载链接。
+            </div>
             <div v-if="runtimeJavaProgress && runtimeJavaProgress.state && runtimeJavaProgress.state !== 'idle'" style="margin-top: 10px">
               <el-progress
                 :percentage="Number(runtimeJavaProgress.percent) || 0"
                 :status="runtimeJavaProgress.state === 'done' ? 'success' : ((runtimeJavaProgress.state === 'error' || runtimeJavaProgress.state === 'failed') ? 'exception' : undefined)"
               />
               <div class="form-hint">
-                Java {{ runtimeJavaProgress.javaMajor }} · 状态 {{ runtimeJavaProgress.state }}
+                <span v-if="runtimeJavaProgress.taskId">任务 #{{ runtimeJavaProgress.taskId }} · </span>
+                <span v-if="runtimeJavaProgress.mode === 'temp-url'">临时下载链接 · </span>
+                Java {{ runtimeJavaProgress.javaMajor }} · 状态 {{ runtimeJavaStateLabel(runtimeJavaProgress.state) }}
+                <span v-if="runtimeJavaProgress.agentReceived"> · 云机已收齐</span>
+                <span v-if="runtimeJavaProgress.detail && runtimeJavaProgress.state !== 'done' && runtimeJavaProgress.state !== 'failed'"> · {{ runtimeJavaProgress.detail }}</span>
                 <span v-if="runtimeJavaProgress.error" style="color: #f56c6c"> · {{ runtimeJavaProgress.error }}</span>
-                <span v-else-if="runtimeJavaProgress.targetDir"> · 目录 {{ runtimeJavaProgress.targetDir }}</span>
+                <span v-else-if="runtimeJavaProgress.state === 'done'"> · 目录 {{ runtimeJavaProgress.targetDir || ('resources\\java\\jdk-' + runtimeJavaProgress.javaMajor) }}</span>
               </div>
             </div>
           </template>
@@ -745,6 +791,7 @@ import {
   refreshAllCloudClients,
   updateCloudClientKey,
   pushCloudClientUpdate,
+  getCloudDeployConfig,
   listClientPackages,
   listCloudBindings,
   requestCloudBinding,
@@ -864,6 +911,13 @@ export default {
       pushVisible: false,
       pushTarget: {},
       pushPackageId: '',
+      /** 下发方式配置：默认关闭 = 固定方案 A（服务端推送），开启后下发前弹窗选择。 */
+      deployAllowSelectMethod: false,
+      deployTempUrlTtlSeconds: 900,
+      deployMethodVisible: false,
+      deployMethodAction: '',
+      deployMethodChoice: 'push',
+      deployMethodTargetLabel: '',
       /** 绑定台账：按地址与设备记录对齐，不按设备 ID（地址才是绑定的键）。 */
       bindings: [],
       bindingBusyId: '',
@@ -891,6 +945,7 @@ export default {
       runtimeJavaProgress: null,
       runtimeJavaTimer: null,
       runtimeJavaWasRunning: false,
+      runtimeJavaPollFails: 0,
       javaPackages: [],
       /** 云机运行参数（stream-config.toml）：读的是云机生效视图，写只写单键。 */
       machineConfigVisible: false,
@@ -986,6 +1041,7 @@ export default {
     this.scope = typeof q === 'string' && q ? q : 'all'
     this.getList()
     this.loadPackages()
+    this.loadDeployConfig()
   },
   beforeDestroy() {
     this.destroySortable()
@@ -1084,7 +1140,7 @@ export default {
      */
     startUpdatePoll() {
       this.stopUpdatePoll()
-      const inflight = ['queued', 'accepted', 'downloading', 'verifying', 'extracting', 'swapping']
+      const inflight = ['queued', 'uploading', 'verifying', 'installing', 'accepted', 'downloading', 'extracting', 'swapping']
       let left = 900
       const tick = () => {
         this.updatePollTimer = null
@@ -1588,12 +1644,52 @@ export default {
         this.runtimeJavaTimer = null
       }
       this.runtimeJavaWasRunning = false
+      this.runtimeJavaPollFails = 0
+    },
+    loadDeployConfig() {
+      getCloudDeployConfig().then(res => {
+        const d = (res && res.data) || {}
+        this.deployAllowSelectMethod = d.allowSelectMethod === true
+        const ttl = Number(d.tempUrlTtlSeconds)
+        if (ttl > 0) this.deployTempUrlTtlSeconds = ttl
+      }).catch(() => {})
+    },
+    openDeployMethodDialog(action, targetLabel) {
+      this.deployMethodAction = action
+      this.deployMethodTargetLabel = targetLabel || ''
+      this.deployMethodChoice = 'push'
+      this.deployMethodVisible = true
+    },
+    confirmDeployMethod() {
+      const mode = this.deployMethodChoice === 'temp-url' ? 'temp-url' : 'push'
+      const action = this.deployMethodAction
+      this.deployMethodVisible = false
+      if (action === 'java') {
+        this.doDeployRuntimeJava(mode)
+      } else if (action === 'client') {
+        this.doConfirmPush(mode)
+      }
+    },
+    runtimeJavaStateLabel(state) {
+      const map = {
+        queued: '排队中',
+        uploading: '上传中',
+        downloading: '下载中',
+        verifying: '校验中',
+        extracting: '解压中',
+        installing: '安装中',
+        done: '已完成',
+        failed: '失败',
+        error: '失败',
+        idle: '空闲'
+      }
+      return map[state] || state || '未知'
     },
     isRuntimeJavaRunning(pr) {
       if (!pr) return false
       if (pr.running === true) return true
       const st = String(pr.state || '').toLowerCase()
-      return ['queued', 'pending', 'running', 'accepted', 'downloading', 'extracting', 'verifying', 'installing', 'starting'].indexOf(st) !== -1
+      return ['queued', 'pending', 'running', 'accepted', 'uploading', 'downloading', 'extracting', 'verifying', 'installing', 'starting'].indexOf(st) !== -1
     },
     refreshRuntimeJava() {
       if (!this.runtimeClientId) return
@@ -1612,7 +1708,8 @@ export default {
     ensureRuntimeJavaPolling() {
       if (this.runtimeJavaTimer) return
       this.runtimeJavaWasRunning = true
-      this.runtimeJavaTimer = setInterval(() => this.pollRuntimeJavaStatus(), 2000)
+      this.runtimeJavaPollFails = 0
+      this.runtimeJavaTimer = setInterval(() => this.pollRuntimeJavaStatus(), 1500)
       this.pollRuntimeJavaStatus()
     },
     pollRuntimeJavaStatus() {
@@ -1621,6 +1718,7 @@ export default {
         return
       }
       getCloudRuntimeJavaStatus(this.runtimeClientId).then(res => {
+        this.runtimeJavaPollFails = 0
         const d = (res && res.data) || {}
         const pr = d.progress || null
         if (pr && (pr.state || pr.running)) {
@@ -1632,20 +1730,44 @@ export default {
             this.refreshRuntimeJava()
             if (pr.state === 'done') {
               this.$modal.msgSuccess('Java ' + (pr.javaMajor || '') + ' 运行时已安装到 resources\\java')
-            } else if (pr.state === 'error') {
+            } else if (pr.state === 'failed' || pr.state === 'error') {
               this.$alert(pr.error || 'Java 运行时下发失败', '下发失败', { type: 'error' }).catch(() => {})
             }
           }
         }
-      }).catch(() => {
-        this.stopRuntimeJavaTimer()
+      }).catch(err => {
+        // 查询的是 ERP 服务端任务接口，偶发网络抖动不应直接终止轮询；连续失败才提示并停下。
+        this.runtimeJavaPollFails += 1
+        if (this.runtimeJavaPollFails >= 5) {
+          this.stopRuntimeJavaTimer()
+          this.$alert(this.runtimeErrText(err), '查询下发任务进度失败', { type: 'warning' }).catch(() => {})
+        }
       })
     },
     deployRuntimeJava() {
       if (!this.runtimeClientId || !this.runtimeDeployPackageId) return
+      if (this.deployAllowSelectMethod) {
+        this.openDeployMethodDialog('java',
+          (this.runtimeClientName || ('云机 ' + this.runtimeClientId)) + ' · Java 运行时')
+        return
+      }
+      this.doDeployRuntimeJava('push')
+    },
+    doDeployRuntimeJava(mode) {
+      if (!this.runtimeClientId || !this.runtimeDeployPackageId) return
       this.runtimeJavaDeploying = true
-      deployCloudRuntimeJava(this.runtimeClientId, this.runtimeDeployPackageId, this.runtimeDeployForce).then(res => {
-        this.$modal.msgSuccess((res && res.msg) || '已开始下发 Java 运行时')
+      deployCloudRuntimeJava(this.runtimeClientId, this.runtimeDeployPackageId, this.runtimeDeployForce, mode).then(res => {
+        const data = (res && res.data) || {}
+        if (data.alreadyInstalled && !data.taskId) {
+          this.$modal.msgSuccess((res && res.msg) || '云机已安装对应 Java 运行时')
+          this.refreshRuntimeJava()
+          return
+        }
+        this.$modal.msgSuccess((res && res.msg) || (mode === 'temp-url'
+          ? '已创建临时下载任务，云机正在后台拉取'
+          : '已创建下发任务，正在上传到云机'))
+        const pr = data.progress || data.task || null
+        if (pr) this.runtimeJavaProgress = pr
         this.ensureRuntimeJavaPolling()
       }).catch(err => {
         const msg = this.runtimeErrText(err)
@@ -1758,8 +1880,16 @@ export default {
         this.$message.warning('选择的客户端包不存在或已停用')
         return
       }
+      if (this.deployAllowSelectMethod) {
+        this.openDeployMethodDialog('client',
+          (this.pushTarget.name || ('云机 ' + this.pushTarget.id)) + ' · 客户端包 ' + (this.pushPackage.version || this.pushPackage.id))
+        return
+      }
+      this.doConfirmPush('push')
+    },
+    doConfirmPush(mode) {
       this.pushingId = String(this.pushTarget.id)
-      pushCloudClientUpdate(this.pushTarget.id, this.pushPackageId).then(res => {
+      pushCloudClientUpdate(this.pushTarget.id, this.pushPackageId, mode).then(res => {
         this.$modal.msgSuccess(res.msg || '已开始下发')
         this.pushVisible = false
         this.getList({ quiet: true })
@@ -1777,20 +1907,23 @@ export default {
       const map = {
         queued: '排队中',
         accepted: '云机已受理',
+        uploading: '上传中',
         downloading: '下载中',
         verifying: '校验中',
         extracting: '解包中',
         swapping: '切换目录',
+        installing: '安装中',
         done: '完成',
         failed: '失败'
       }
       const base = map[row.updatePhase] || row.updatePhase
       if (row.updatePhase === 'failed' && row.updateError) return base + '：' + row.updateError
-      if (row.updatePhase === 'downloading') {
+      if (row.updatePhase === 'downloading' || row.updatePhase === 'uploading') {
         const mb = (Number(row.updateBytes || 0) / 1048576).toFixed(1)
         const total = row.updateTotal ? (Number(row.updateTotal) / 1048576).toFixed(1) + ' MB' : '?'
         const speed = row.updateSpeedBps ? (Number(row.updateSpeedBps) / 1048576).toFixed(1) + ' MB/s' : ''
-        return `${mb}/${total} ${speed}`
+        const modeHint = row.updateUrlHost ? ' · ' + row.updateUrlHost : ''
+        return `${mb}/${total} ${speed}${modeHint}`.trim()
       }
       if (Number(row.updatePercent) > 0) return base + ' ' + row.updatePercent + '%'
       return base

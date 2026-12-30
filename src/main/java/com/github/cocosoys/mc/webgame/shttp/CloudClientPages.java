@@ -36,6 +36,9 @@ public final class CloudClientPages {
     /** 本类登记条目的专用 tag（与 dist / eagler 客户端页面隔离）。 */
     public static final String TAG = "webgame-cloud-client-pages";
 
+    /** 客户端制品页面 tag：只登记 Eagler 网页资源，云机专用 zip（clients/java）绝不登记静态资源。 */
+    public static final String PACKAGE_TAG = "webgame-cloud-package-pages";
+
     /** 页面统一声明为 HTML：缺省的 application/octet-stream 会让浏览器把入口页当文件下载。 */
     private static final String HTML_CONTENT_TYPE = "text/html; charset=utf-8";
 
@@ -254,28 +257,39 @@ public final class CloudClientPages {
     }
 
     /**
-     * 客户端更新包托管：{@code plugins/WebGame/packages/} 登记成可下载目录，
-     * 云游戏 zip 位于 {@code packages/clients/<id>/}，同时把 {@code manifest.json} 放到同路径下。
-     *
-     * <p>代理只认这份 manifest：版本号来自 config.yml，sha256 由磁盘上的 zip 现算，
-     * 所以"把新包丢进目录 + 改 version"就是一次发布，不需要重启插件。</p>
+     * 客户端制品托管：只把 {@code packages/eagler/}（给浏览器加载的网页）登记为静态资源；
+     * {@code packages/clients/} 与 {@code packages/java/} 是云机专用二进制包，只保存在磁盘，
+     * 下发时由服务端经 8090 通道主动推送给云机 agent，不再暴露任何公开下载 URL。
      */
     private void publishClientPackage(WebPageApi pages) {
-        File dir = new File(plugin.getDataFolder(), "packages");
-        if (!dir.isDirectory()) {
+        File packages = new File(plugin.getDataFolder(), "packages");
+        packagePages = pages;
+        try {
+            pages.unregisterByTag(PACKAGE_TAG);
+        } catch (Throwable t) {
+            LOG.log(Level.FINE, "unregister client package pages failed: " + t);
+        }
+        if (!packages.isDirectory()) {
             return;
         }
-        packagePages = pages;
         String rel = "/cloud/client";
-        try {
-            // 递归登记 packages 目录：兼容根目录旧 zip、eagler/<id>/ 与 clients/<id>/。
-            Set<WebRegistry.Entry> entries = pages.registerDirectory(plugin, rel, dir);
-            tag(entries);
-        } catch (Throwable t) {
-            LOG.log(Level.WARNING, "登记客户端更新包目录失败: " + t);
+        File eaglerDir = new File(packages, "eagler");
+        if (eaglerDir.isDirectory()) {
+            try {
+                Set<WebRegistry.Entry> entries = pages.registerDirectory(plugin, rel + "/eagler", eaglerDir);
+                if (entries != null) {
+                    PageTags.tag(entries, PACKAGE_TAG);
+                }
+            } catch (Throwable t) {
+                LOG.log(Level.WARNING, "登记 Eagler 网页客户端目录失败: " + t);
+            }
         }
         try {
-            registerPage(pages, rel + "/manifest.json", buildClientManifest(dir));
+            byte[] bytes = buildClientManifest(packages).getBytes(StandardCharsets.UTF_8);
+            WebRegistry.Entry e = pages.registerPage(plugin, rel + "/manifest.json", bytes, HTML_CONTENT_TYPE, true);
+            if (e != null) {
+                PageTags.tag(e, PACKAGE_TAG);
+            }
         } catch (Throwable t) {
             LOG.log(Level.FINE, "登记 manifest 失败: " + t);
         }
@@ -315,21 +329,16 @@ public final class CloudClientPages {
         }
     }
 
-    /** 上传/删除制品后重扫 packages 目录：clients/&lt;id&gt;/、java/&lt;id&gt;/ 新目录也要能被 /web/plugins/WebGame/cloud/client/ 取到。 */
+    /** 上传/删除制品后刷新公开托管内容：只重建 Eagler 网页目录与 manifest，不触碰云机专用 zip。 */
     public void refreshClientPackages() {
         WebPageApi pages = packagePages;
         if (pages == null) {
             return;
         }
         try {
-            File dir = new File(plugin.getDataFolder(), "packages");
-            // 注意：4 参 registerDirectory 的布尔参数是“直挂根路径（不加 /web/plugins/<plugin> 前缀）”而非“覆盖”，
-            // 这里必须用 3 参重载（与启动时 publishClientPackage 一致），否则 urlOf 生成的下载地址会 404。
-            Set<WebRegistry.Entry> entries = pages.registerDirectory(plugin, "/cloud/client", dir);
-            tag(entries);
-            refreshClientManifest();
+            publishClientPackage(pages);
         } catch (Throwable t) {
-            LOG.log(Level.WARNING, "重扫客户端包目录失败: " + t);
+            LOG.log(Level.WARNING, "刷新客户端制品页面失败: " + t);
         }
     }
 
@@ -388,6 +397,7 @@ public final class CloudClientPages {
             WebPageApi pages = a.getWebPage();
             if (pages != null) {
                 pages.unregisterByTag(TAG);
+                pages.unregisterByTag(PACKAGE_TAG);
             }
         } catch (Throwable t) {
             LOG.log(Level.FINE, "unpublish cloud client pages failed: " + t);

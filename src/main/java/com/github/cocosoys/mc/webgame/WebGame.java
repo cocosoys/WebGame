@@ -77,6 +77,12 @@ public final class WebGame extends JavaPlugin implements Listener {
     /** 云游戏运行参数（cloud-runtime.yml：Java/堆内存/启动参数等，服务端权威）。 */
     private CloudRuntimeService cloudRuntimeService;
 
+    /** 云机制品下发任务（cloud-deploy-tasks.yml：服务端权威进度）。 */
+    private com.github.cocosoys.mc.webgame.web.cloud.CloudDeployTaskService cloudDeployTaskService;
+
+    /** 方案 B 临时下载链接（内存 token 表 + 受保护流式下载路由）。 */
+    private com.github.cocosoys.mc.webgame.web.cloud.CloudArtifactTokenService cloudArtifactTokenService;
+
     /** 云游戏客户端页面热登记器（/cloud/ 选择页 + /cloud/&lt;id&gt;/）。 */
     private CloudClientPages cloudClientPages;
     /** 玩家统一入口页（/play/）：先选云游戏还是 eagler，再进各自选择页。 */
@@ -140,6 +146,13 @@ public final class WebGame extends JavaPlugin implements Listener {
             cloudClientService = new CloudClientServiceImpl(this, clientPackageService);
             // 显示参数没有依赖，单独初始化；读失败只会退化成出厂默认，不阻断启服
             cloudDisplayService = new CloudDisplayServiceImpl(this);
+            cloudDeployTaskService = new com.github.cocosoys.mc.webgame.web.cloud.CloudDeployTaskService(this);
+            cloudArtifactTokenService = new com.github.cocosoys.mc.webgame.web.cloud.CloudArtifactTokenService(this);
+            cloudDeployTaskService.setTerminalListener(taskId -> {
+                if (cloudArtifactTokenService != null) {
+                    cloudArtifactTokenService.revokeTask(taskId);
+                }
+            });
             cloudRuntimeService = new CloudRuntimeServiceImpl(this);
         } catch (Throwable t) {
             getLogger().severe("WebGame 客户端制品库初始化失败：");
@@ -246,6 +259,10 @@ public final class WebGame extends JavaPlugin implements Listener {
         if (cloudPlayService != null) {
             cloudPlayService.stopWatchdog();
         }
+        if (cloudArtifactTokenService != null) {
+            cloudArtifactTokenService.shutdown();
+            cloudArtifactTokenService = null;
+        }
         if (cloudClientService != null) {
             cloudClientService.stopHeartbeat();
         }
@@ -317,6 +334,9 @@ public final class WebGame extends JavaPlugin implements Listener {
                 if (cloudClientService != null) {
                     cloudClientService.publishPages();
                 }
+            }
+            if (cloudArtifactTokenService != null) {
+                cloudArtifactTokenService.attach(expansion.getApi().getWebPage());
             }
             if (gameHubPages != null) {
                 gameHubPages.attach(expansion.getApi());
@@ -467,6 +487,14 @@ public final class WebGame extends JavaPlugin implements Listener {
 
     public CloudRuntimeService getCloudRuntimeService() {
         return cloudRuntimeService;
+    }
+
+    public com.github.cocosoys.mc.webgame.web.cloud.CloudDeployTaskService getCloudDeployTaskService() {
+        return cloudDeployTaskService;
+    }
+
+    public com.github.cocosoys.mc.webgame.web.cloud.CloudArtifactTokenService getCloudArtifactTokenService() {
+        return cloudArtifactTokenService;
     }
 
     /** 兼容旧调用名。 */

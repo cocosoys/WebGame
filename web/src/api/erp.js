@@ -151,9 +151,19 @@ export function releaseCloudBinding(id) {
   return request({ url: '/erp/cloud-bindings/release', method: 'post', params: { id } })
 }
 
-// 下发客户端包更新：后台下载/解包，立刻返回 updating
-export function pushCloudClientUpdate(id, packageId) {
-  return request({ url: '/erp/cloud-clients/push-update', method: 'post', params: { id, packageId } })
+// 云游戏本地制品下发方式配置（是否允许管理员在弹窗里选择推送 / 临时下载链接）
+export function getCloudDeployConfig() {
+  return request({ url: '/erp/cloud-clients/deploy-config', method: 'get' })
+}
+
+// 下发客户端包更新：后台下载/解包，立刻返回
+// mode: push（服务端经 8090 推送）/ temp-url（签发临时下载链接由云机拉取）
+export function pushCloudClientUpdate(id, packageId, mode) {
+  return request({
+    url: '/erp/cloud-clients/push-update',
+    method: 'post',
+    params: { id, packageId, mode: mode || 'push' }
+  })
 }
 
 // ===== 统一客户端制品库（客户端管理） =====
@@ -259,11 +269,11 @@ export function getCloudRuntimeJava(clientId) {
   return request({ url: '/erp/cloud-runtime/java', method: 'get', params: { clientId }, timeout: 15000 })
 }
 
-export function deployCloudRuntimeJava(clientId, packageId, force) {
+export function deployCloudRuntimeJava(clientId, packageId, force, mode) {
   return request({
     url: '/erp/cloud-runtime/java/deploy',
     method: 'post',
-    data: { clientId, packageId, force: !!force },
+    data: { clientId, packageId, force: !!force, mode: mode || 'push' },
     timeout: 20000
   })
 }
