@@ -44,7 +44,7 @@
         <template slot-scope="scope">
           <template v-if="scope.row.type === 'java'">
             <div>{{ scope.row.version || ('JDK ' + scope.row.javaMajor) }}</div>
-            <div style="font-size: 11px; color: #909399">resources/java/jdk-{{ scope.row.javaMajor }}</div>
+            <div style="font-size: 11px; color: #909399">resources/game/minecraft/java/jdk-{{ scope.row.javaMajor }}</div>
           </template>
           <span v-else>{{ scope.row.version }}</span>
         </template>
@@ -55,7 +55,7 @@
           <!-- #126: 超过网关安全水位（200 MB）的云游戏包，自动下发会 502，提示手动投放 -->
           <el-tooltip
             v-if="scope.row.type === 'cloud' && Number(scope.row.size || 0) > 200 * 1024 * 1024"
-            content="大包：经网关自动下发易 502（网关整包读进内存 OOM）。建议把解压目录直接拷到云机的 games\clients\<解包目录>（精确路径见「云游戏设备 → 下发更新」弹窗）。"
+            content="大包：经网关自动下发易 502（网关整包读进内存 OOM）。建议把解压目录直接拷到云机的 resources\game\minecraft\clients\<解包目录>（精确路径见「云游戏设备 → 下发更新」弹窗）。"
             placement="top"
           >
             <el-tag type="danger" size="mini" style="margin-left: 4px">大包</el-tag>
@@ -154,7 +154,7 @@
           </el-radio-group>
           <div class="el-upload__tip">
             zip 内须含 JDK 目录（顶层 jdk-&lt;主版本&gt;/ 或一层包装目录），里面有 release 与 bin/javaw.exe。
-            下发安装到云机 resources/java/jdk-&lt;主版本&gt;。
+            下发安装到云机 resources/game/minecraft/java/jdk-&lt;主版本&gt;。
           </div>
         </el-form-item>
 
@@ -221,7 +221,7 @@
           />
           <div class="el-upload__tip" style="line-height: 1.7; margin-top: 4px">
             解包目录是云机落盘客户端时使用的目录名，也是启动时读取的版本名：zip 解压后会放到
-            <code>&lt;云机安装根&gt;\games\clients\&lt;解包目录&gt;</code>，并作为
+            <code>&lt;云机安装根&gt;\resources\game\minecraft\clients\&lt;解包目录&gt;</code>，并作为
             <code>game.version</code> 启动。它必须与压缩包内
             <code>versions\&lt;解包目录&gt;\&lt;解包目录&gt;.json</code> 的目录名完全一致
             （例如 <code>1.12.2-Forge_14.23.5.2864</code>，不能填成原版 <code>1.12.2</code>）。
@@ -237,7 +237,7 @@
           </div>
         </el-form-item>
         <el-form-item v-if="form.type === 'java'" label="云机安装位置">
-          <span style="font-size: 12px; color: #606266">&lt;安装根&gt;\resources\java\jdk-{{ form.javaMajor }}</span>
+          <span style="font-size: 12px; color: #606266">&lt;安装根&gt;\resources\game\minecraft\java\jdk-{{ form.javaMajor }}</span>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.notes" type="textarea" :rows="2" />
@@ -265,7 +265,7 @@
         </el-form-item>
         <el-form-item v-if="editForm.type === 'java'" label="Java 主版本">
           <el-input-number v-model="editForm.javaMajor" :min="5" :max="100" />
-          <div class="el-upload__tip">修改主版本后落盘位置变为 resources/java/jdk-{{ editForm.javaMajor }}；下发安装时会重新校验目标目录。</div>
+          <div class="el-upload__tip">修改主版本后落盘位置变为 resources/game/minecraft/java/jdk-{{ editForm.javaMajor }}；下发安装时会重新校验目标目录。</div>
         </el-form-item>
         <el-form-item v-if="editForm.type === 'java'" label="sha256">
           <el-input v-model="editForm.sha256" placeholder="64 位十六进制；留空则不强制校验哈希" />

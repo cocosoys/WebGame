@@ -70,7 +70,7 @@ public class CloudClientVo {
     /** 最近一次探测的原因（不可达异常 / HTTP 状态 / health.ok=false）。 */
     private String healthReason = "";
     /**
-     * 云机上 {@code games\clients} 的绝对路径（health.paths.clients，#126）。
+     * 云机上 {@code resources\game\minecraft\clients} 的绝对路径（health.paths.clients，#126）。
      *
      * <p>大包（实测 726MB）经 HTTP-over-MC 网关下发会被网关整包读进堆而 OOM 502，
      * 这时唯一可靠的办法是管理员自己把包拷进云机。要给"精确位置"就必须由云机报，

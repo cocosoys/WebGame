@@ -78,7 +78,7 @@ public class CloudClientServiceImpl implements CloudClientService {
     /** 探测并发上限：避免 20 台设备同时探测把 Bukkit 的异步池占满。 */
     private static final int PROBE_CONCURRENCY = 2;
     /**
-     * 云机 {@code games\clients} 绝对路径的运行态缓存（#126）。
+     * 云机 {@code resources\game\minecraft\clients} 绝对路径的运行态缓存（#126）。
      *
      * <p>值来自 health 的 {@code paths.clients}，只活在内存里：它是"这台机器现在的
      * 目录布局"，装到别的盘、换 game_root 都会变，落盘反而会让管理员照着一个过期的

@@ -69,10 +69,11 @@ public final class CloudClientProbe {
         /** 本次结果是不是走 HTTPS 拿到的。 */
         public final boolean tls;
         /**
-         * 云机上 {@code games\clients} 的绝对路径（health.paths.clients）。
+         * 云机上 {@code resources\game\minecraft\clients} 的绝对路径（health.paths.clients）。
+         * 旧版本默认 {@code games\clients} 已不再兼容（2026-12-31 统一资源目录）。
          *
          * <p>给管理员"手动把大包拷进云机"用：这个路径只有云机自己算得出来
-         * （{@code game_root} 可能是绝对路径、相对 exe、或默认 exe 旁的 games\），
+         * （{@code game_root} 可能是绝对路径、相对 exe、或默认 exe 旁的 resources\game\minecraft），
          * 服务端不许猜。为空表示云机没报（旧版本）或解析失败 —— 此时前端只说
          * "自行投放"，不给路径。</p>
          */

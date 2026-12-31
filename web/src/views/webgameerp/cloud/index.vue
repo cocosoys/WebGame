@@ -531,7 +531,7 @@
 
       <el-card v-if="runtimeClientId" shadow="never" style="margin-bottom: 12px">
         <div slot="header" style="display: flex; align-items: center; justify-content: space-between">
-          <span><b>云机 Java 运行时</b>（只认 resources\java\jdk-&lt;主版本&gt;）</span>
+          <span><b>云机 Java 运行时</b>（只认 resources\game\minecraft\java\jdk-&lt;主版本&gt;）</span>
           <el-button size="mini" icon="el-icon-refresh" :loading="runtimeJavaLoading" @click="refreshRuntimeJava">检测云机 Java</el-button>
         </div>
         <div v-if="!runtimeJavaInfo" class="form-hint">正在检测云机 Java…</div>
@@ -564,7 +564,7 @@
               :closable="false"
               show-icon
               style="margin-bottom: 8px"
-              :title="'当前生效 Java ' + runtimeEffectiveJavaMajorNow + ' 未安装在 resources\\java 下，启动会被拒绝（java_missing）。请先在下方下发对应 Java 运行时。'"
+              :title="'当前生效 Java ' + runtimeEffectiveJavaMajorNow + ' 未安装在 resources\\game\\minecraft\\java 下，启动会被拒绝（java_missing）。请先在下方下发对应 Java 运行时。'"
             />
             <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px">
               <el-select v-model="runtimeDeployPackageId" placeholder="选择 Java 运行时制品（Java 运行时页上传）" size="mini" style="width: 300px">
@@ -599,7 +599,7 @@
                 <span v-if="runtimeJavaProgress.agentReceived"> · 云机已收齐</span>
                 <span v-if="runtimeJavaProgress.detail && runtimeJavaProgress.state !== 'done' && runtimeJavaProgress.state !== 'failed'"> · {{ runtimeJavaProgress.detail }}</span>
                 <span v-if="runtimeJavaProgress.error" style="color: #f56c6c"> · {{ runtimeJavaProgress.error }}</span>
-                <span v-else-if="runtimeJavaProgress.state === 'done'"> · 目录 {{ runtimeJavaProgress.targetDir || ('resources\\java\\jdk-' + runtimeJavaProgress.javaMajor) }}</span>
+                <span v-else-if="runtimeJavaProgress.state === 'done'"> · 目录 {{ runtimeJavaProgress.targetDir || ('resources\\game\\minecraft\\java\\jdk-' + runtimeJavaProgress.javaMajor) }}</span>
               </div>
             </div>
           </template>
@@ -1113,7 +1113,7 @@ export default {
       return !!p && Number(p.size || 0) > 200 * 1024 * 1024
     },
     /**
-     * 管理员要手动投放时的精确落地目录：`<云机 games\clients>\<包的 target_dir>`。
+     * 管理员要手动投放时的精确落地目录：`<云机 resources\game\minecraft\clients>\<包的 target_dir>`。
      *
      * 前半段（clientRoot）只信云机自己在 health.paths.clients 里报的值 —— 云机的
      * game_root 可能是别的盘、或相对 exe，服务端拼不出来。云机没报就返回空串，
@@ -1139,7 +1139,7 @@ export default {
       const dir = (p.targetDir || '').trim()
       const where = to
         ? '云机上的 ' + to
-        : '云机的客户端目录（' + (dir ? 'games\\clients\\' + dir : 'games\\clients\\<解包目录>') +
+        : '云机的客户端目录（' + (dir ? 'resources\\game\\minecraft\\clients\\' + dir : 'resources\\game\\minecraft\\clients\\<解包目录>') +
           '；点一次「刷新」让云机报出绝对路径，这里就会显示完整位置）'
       return '建议自行投放：把解压后的客户端目录整体复制到 ' + where +
         '，然后点「刷新」，云机会自检并显示已匹配。'
@@ -1838,7 +1838,7 @@ export default {
             this.stopRuntimeJavaTimer()
             this.refreshRuntimeJava()
             if (pr.state === 'done') {
-              this.$modal.msgSuccess('Java ' + (pr.javaMajor || '') + ' 运行时已安装到 resources\\java')
+              this.$modal.msgSuccess('Java ' + (pr.javaMajor || '') + ' 运行时已安装到 resources\\game\\minecraft\\java')
             } else if (pr.state === 'failed' || pr.state === 'error') {
               this.$alert(pr.error || 'Java 运行时下发失败', '下发失败', { type: 'error' }).catch(() => {})
             }

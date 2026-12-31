@@ -37,7 +37,7 @@ public class ClientPackage {
     /** SOYS 自增数字主键（YAML 根键 / MySQL id），不再使用 eagler-N / cloud-N 业务编号。 */
     @TableId(value = "id", type = IdType.AUTO)
     private Long id;
-    /** eagler / cloud / java（Java 运行时 zip，下发到云机 resources\java\jdk-<javaMajor>）。 */
+    /** eagler / cloud / java（Java 运行时 zip，下发到云机 resources\game\minecraft\java\jdk-<javaMajor>）。 */
     @TableField("package_type")
     private String packageType = TYPE_CLOUD;
     /** Java 运行时制品的主版本号（如 8 / 17 / 21 / 25）；非 java 类型恒为 0。 */
@@ -343,7 +343,7 @@ public class ClientPackage {
             return getStoragePath();
         }
         if (isJava()) {
-            return "resources/java/jdk-" + getJavaMajor();
+            return "resources/game/minecraft/java/jdk-" + getJavaMajor();
         }
         return getTargetDir();
     }

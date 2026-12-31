@@ -39,11 +39,11 @@ public interface CloudRuntimeService {
     /** 版本推荐 Java 主版本（与 agent RequiredJavaMajor 规则一致）。 */
     int recommendJavaMajor(String mcVersion);
 
-    /** 查询云机 resources/java 目录下已安装的 JDK 与下发进度。 */
+    /** 查询云机 resources/game/minecraft/java 目录下已安装的 JDK 与下发进度。 */
     AjaxResult queryAgentJava(String clientId);
 
     /**
-     * 把 ERP 中 type=java 的运行时制品下发安装到云机 resources/java/jdk-&lt;major&gt;。
+     * 把 ERP 中 type=java 的运行时制品下发安装到云机 resources/game/minecraft/java/jdk-&lt;major&gt;。
      *
      * @param mode 本地制品下发方式：{@code push}（方案 A，服务端经 8090 推送）或
      *             {@code temp-url}（方案 B，签发临时下载链接由云机拉取）；缺省 push
