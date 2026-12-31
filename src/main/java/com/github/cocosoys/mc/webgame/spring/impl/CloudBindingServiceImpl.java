@@ -76,6 +76,7 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             }
             String machine = str(in.get("machine")).trim();
             String name = str(in.get("name")).trim();
+            String machineClass = str(in.get("machineClass")).trim().toLowerCase(Locale.ROOT);
             long since = num(in.get("since"));
             long now = epoch();
 
@@ -90,7 +91,7 @@ public class CloudBindingServiceImpl implements CloudBindingService {
                 current.setServerName(name);
                 current.setSince(since > 0 ? since : now);
                 current.setRevision(1);
-                current.setProfile("");
+                current.setProfile(defaultProfileFor(machineClass));
                 current.setUpdatedAt(now);
                 store().save(current);
                 all.add(current);
@@ -114,6 +115,12 @@ public class CloudBindingServiceImpl implements CloudBindingService {
                 }
                 if (current.getSince() <= 0) {
                     current.setSince(since > 0 ? since : now);
+                }
+                // 老记录还没下发过配置、而云机这次报上了机器档位：补上开箱默认值。
+                // 已有 profile 的记录绝不覆盖（管理员保存的参数优先）。
+                if (current.getProfile().trim().isEmpty() && !machineClass.isEmpty()) {
+                    current.setProfile(defaultProfileFor(machineClass));
+                    current.setRevision(current.getRevision() + 1);
                 }
                 current.setUpdatedAt(now);
                 store().save(current);
@@ -528,6 +535,21 @@ public class CloudBindingServiceImpl implements CloudBindingService {
             }
         }
         return null;
+    }
+
+    /**
+     * 按机器档位给开箱默认视频配置（#5）。
+     *
+     * <p>云机绑定回调里带 {@code machineClass}：虚拟显卡（VMware 等）→ 30fps + VP8；
+     * 实体机 / GPU 云主机 → 60fps + VP9。只作为新绑定的初始 profile，管理员在 ERP
+     * 保存配置后会整体替换。云机老版本没带该字段或值未知时回落到最稳的虚拟机档，
+     * 与 cloud-stream 发布模板（30fps + VP8）保持一致。</p>
+     */
+    static String defaultProfileFor(String machineClass) {
+        if ("gpu".equals(machineClass)) {
+            return "fps=60\nvideo_codec=vp9";
+        }
+        return "fps=30\nvideo_codec=vp8";
     }
 
     /** 地址归一化：小写 scheme、去尾斜杠、补默认端口；不合法返回空串。 */
