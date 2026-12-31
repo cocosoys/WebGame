@@ -49,6 +49,11 @@ public final class CloudAgentUploader {
         }
         HttpURLConnection conn = (HttpURLConnection) new URL(endpoint.resolve(pathAndQuery)).openConnection();
         try {
+            if (conn instanceof javax.net.ssl.HttpsURLConnection) {
+                com.github.cocosoys.mc.webgame.spring.support.CloudTls.apply(
+                        (javax.net.ssl.HttpsURLConnection) conn,
+                        HttpControlTransport.defaultTlsConfig());
+            }
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setUseCaches(false);

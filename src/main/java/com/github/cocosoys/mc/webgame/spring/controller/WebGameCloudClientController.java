@@ -226,4 +226,30 @@ public class WebGameCloudClientController {
         }
         return playService.setMachineConfig(id, key, value);
     }
+
+    // ===== #10 云机维护中心：代理 agent 维护 API / 带令牌跳转 =====
+
+    @ApiName("获取云机维护页地址")
+    @ApiPermission("webgame.erp.cloudclients.list")
+    @GetMapping("/maintenance/link")
+    public AjaxResult maintenanceLink(@RequestParam(name = "id", required = true) String id) {
+        if (playService == null) {
+            return AjaxResult.error("云游戏会话服务未就绪");
+        }
+        return playService.maintenanceLink(id);
+    }
+
+    @ApiName("云机维护操作（代理 agent）")
+    @ApiPermission("webgame.erp.cloudclients.edit")
+    @PostMapping("/maintenance/proxy")
+    public AjaxResult maintenanceProxy(@RequestParam(name = "id", required = true) String id,
+                                       @RequestParam(name = "api", required = true) String api,
+                                       @RequestParam(name = "name", required = false, defaultValue = "") String name,
+                                       @RequestParam(name = "value", required = false, defaultValue = "") String value,
+                                       @RequestParam(name = "lines", required = false, defaultValue = "0") int lines) {
+        if (playService == null) {
+            return AjaxResult.error("云游戏会话服务未就绪");
+        }
+        return playService.maintenanceProxy(id, api, name, value, lines);
+    }
 }

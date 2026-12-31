@@ -384,6 +384,10 @@ public final class CloudPlayService {
                         }
                     }
                 }
+                AjaxResult javaMissing = javaMissingResult(resp);
+                if (javaMissing != null) {
+                    return javaMissing;
+                }
                 return AjaxResult.error("会话准备失败：" + prepareErrorOf(resp));
             }
             // 校验 agent 回执：旧版 agent 会静默忽略 javaMajor/heapMb/jvmArgs/gameArgs 等字段，
@@ -1767,6 +1771,130 @@ public final class CloudPlayService {
         adminOps.remove(clientId);
     }
 
+    // ===== #10 ERP 云机维护中心：代理 agent 维护 API + 带令牌跳转 =====
+
+    /** 维护页直连地址（已绑定时带一次性可用的 cloud_key；不写日志）。 */
+    public AjaxResult maintenanceLink(String clientId) {
+        CloudClient c = findClient(clientId == null ? "" : clientId.trim());
+        if (c == null) {
+            return AjaxResult.error("客户端不存在: " + clientId);
+        }
+        String url = com.github.cocosoys.mc.webgame.cloud.AgentEndpoints.adminUrl(plugin, c);
+        if (url == null || url.isEmpty()) {
+            return AjaxResult.error("该云机未上报有效 IP，无法生成维护页地址");
+        }
+        java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("url", url);
+        data.put("base", com.github.cocosoys.mc.webgame.cloud.AgentEndpoints.displayBase(plugin, c));
+        data.put("scheme", com.github.cocosoys.mc.webgame.cloud.AgentEndpoints.scheme(plugin, c));
+        data.put("port", com.github.cocosoys.mc.webgame.cloud.AgentEndpoints.port(plugin, c));
+        data.put("hasToken", c.getCloudKey() != null && !c.getCloudKey().trim().isEmpty());
+        return AjaxResult.success("ok", data);
+    }
+
+    /**
+     * 代理访问 agent 维护 API：浏览器只访问 ERP，cloud_key 留在服务端。
+     * api 走白名单，不把任意路径透传给云机（避免把代理变成 SSRF 跳板）。
+     */
+    public AjaxResult maintenanceProxy(String clientId, String api, String name, String value, int lines) {
+        CloudClient c = findClient(clientId == null ? "" : clientId.trim());
+        if (c == null) {
+            return AjaxResult.error("客户端不存在: " + clientId);
+        }
+        if (c.getIp() == null || c.getIp().trim().isEmpty()) {
+            return AjaxResult.error("该云机未上报有效 IP，无法访问维护接口");
+        }
+        String a = api == null ? "" : api.trim().toLowerCase(java.util.Locale.ROOT);
+        String method = "GET";
+        String path;
+        String body = null;
+        if ("overview".equals(a)) {
+            path = "/admin/api/overview";
+        } else if ("config".equals(a)) {
+            path = "/admin/api/config";
+        } else if ("config/set".equals(a)) {
+            String k = keyName(name);
+            if (k.isEmpty()) {
+                return AjaxResult.error("配置键名不合法");
+            }
+            path = "/admin/api/config";
+            method = "POST";
+            body = "{\"set\":{\"" + k + "\":\"" + com.github.cocosoys.mc.webgame.cloud.Json.escapeFull(value == null ? "" : value) + "\"}}";
+        } else if ("service".equals(a)) {
+            String act = value == null ? "" : value.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!"start".equals(act) && !"stop".equals(act) && !"restart".equals(act)) {
+                return AjaxResult.error("service 只支持 start / stop / restart");
+            }
+            path = "/admin/api/service";
+            method = "POST";
+            body = "{\"action\":\"" + act + "\"}";
+        } else if ("logs".equals(a)) {
+            String n = name == null ? "" : name.trim();
+            if (!n.matches("[A-Za-z0-9_.-]{1,80}")) {
+                return AjaxResult.error("日志名不合法");
+            }
+            int ln = lines <= 0 ? 200 : Math.min(lines, 5000);
+            String enc;
+            try {
+                enc = java.net.URLEncoder.encode(n, "UTF-8");
+            } catch (java.io.UnsupportedEncodingException uee) {
+                enc = n;
+            }
+            path = "/admin/api/logs?name=" + enc + "&lines=" + ln;
+        } else if ("diagnose".equals(a)) {
+            path = "/admin/api/diagnose";
+            method = "POST";
+            body = "{}";
+        } else if ("update/check".equals(a)) {
+            path = "/admin/api/update/check";
+        } else if ("update/apply".equals(a)) {
+            path = "/admin/api/update/apply";
+            method = "POST";
+            body = "{}";
+        } else if ("binding".equals(a)) {
+            path = "/admin/api/binding";
+        } else if ("binding/unbind".equals(a)) {
+            path = "/admin/api/binding/unbind";
+            method = "POST";
+            body = "{}";
+        } else if ("env/clear".equals(a)) {
+            path = "/admin/api/env/clear";
+            method = "POST";
+            body = "{\"confirm\":\"CLEAR\"}";
+        } else if ("audit".equals(a)) {
+            path = "/admin/api/audit";
+        } else {
+            return AjaxResult.error("不支持的维护接口: " + api);
+        }
+        String key = c.getCloudKey() == null ? "" : c.getCloudKey();
+        String base = com.github.cocosoys.mc.webgame.cloud.AgentEndpoints.displayBase(plugin, c);
+        try {
+            String resp = transport.request(controlEndpoint(c), path, method, body, key,
+                    "diagnose".equals(a) ? 150_000L : ("logs".equals(a) || "overview".equals(a) ? 45_000L : 60_000L));
+            if (resp != null && resp.contains("\"auth_required\":true")) {
+                return AjaxResult.error("云机维护接口需要令牌：请确认云机已绑定且 ERP 已同步 cloud_key（" + base + "）");
+            }
+            return AjaxResult.success("ok", resp);
+        } catch (Exception e) {
+            LOG.warning("云机维护代理失败 client=" + clientId + " api=" + a + " base=" + base + " err=" + e.getMessage());
+            return AjaxResult.error("云机维护接口调用失败（" + base + "）：" + e.getMessage());
+        }
+    }
+
+    private static String keyName(String raw) {
+        String n = raw == null ? "" : raw.trim();
+        if (n.isEmpty() || n.length() > 40) {
+            return "";
+        }
+        for (int i = 0; i < n.length(); i++) {
+            char ch = n.charAt(i);
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) {
+                return "";
+            }
+        }
+        return n;
+    }
+
     /** 出站 TLS 策略（cloud.probe.*）：与健康探针、outbox、控制通道、重启共用同一份实现。 */
     private CloudTlsConfig tlsConfig() {
         return CloudTlsConfig.from(plugin);
@@ -2471,14 +2599,9 @@ public final class CloudPlayService {
         }
     }
 
-    /** 会话代理端点：host 取自设备，端口取自 {@code cloud.session-agent-port}，协议固定 http。 */
+    /** 会话代理端点：协议/端口按 cloud.session-agent-* 配置解析，默认 http + 8090（兼容旧设备）。 */
     private com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint controlEndpoint(CloudClient c) {
-        int port = 8090;
-        try {
-            port = plugin.getConfig().getInt("cloud.session-agent-port", 8090);
-        } catch (Throwable ignored) {
-        }
-        return com.github.cocosoys.mc.webgame.cloud.DeviceEndpoint.control(c.getIp(), port);
+        return com.github.cocosoys.mc.webgame.cloud.AgentEndpoints.control(plugin, c);
     }
 
     /**
@@ -2736,6 +2859,37 @@ public final class CloudPlayService {
             return String.valueOf(m.get("error"));
         }
         return errorOf(resp);
+    }
+
+    /**
+     * 云机自检返回 java_missing 时，转换成用户侧可展示的阻断结果。
+     * 不透出云机本地目录等技术细节，只保留所需主版本和已安装主版本，便于联系管理员处理。
+     */
+    private static AjaxResult javaMissingResult(String resp) {
+        java.util.Map<String, Object> m =
+                com.github.cocosoys.mc.webgame.cloud.Json.parseObject(resp);
+        if (m == null || !"java_missing".equals(String.valueOf(m.get("code")))) {
+            return null;
+        }
+        int required = m.get("requiredMajor") instanceof Number
+                ? ((Number) m.get("requiredMajor")).intValue() : 0;
+        java.util.List<Integer> available = new java.util.ArrayList<>();
+        Object raw = m.get("availableMajors");
+        if (raw instanceof Iterable) {
+            for (Object item : (Iterable<?>) raw) {
+                if (item instanceof Number) {
+                    available.add(((Number) item).intValue());
+                }
+            }
+        }
+        String msg = required > 0
+                ? "云主机缺少 Java " + required + " 运行时，无法启动云游戏，请联系管理员安装后再试"
+                : "云主机缺少运行游戏所需的 Java，无法启动云游戏，请联系管理员安装后再试";
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("reason", "java_missing");
+        data.put("requiredMajor", required);
+        data.put("availableMajors", available);
+        return new AjaxResult(409, msg, data);
     }
 
     /**

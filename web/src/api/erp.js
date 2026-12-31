@@ -293,6 +293,20 @@ export function setCloudMachineConfig(clientId, key, value) {
   return request({ url: '/erp/cloud-clients/config/set', method: 'post', params: { id: clientId, key, value } })
 }
 
+// #10 云机维护中心：ERP 代理 agent 维护 API（cloud_key 留在服务端，不下发浏览器）
+export function getCloudMaintenanceLink(clientId) {
+  return request({ url: '/erp/cloud-clients/maintenance/link', method: 'get', params: { id: clientId } })
+}
+
+export function cloudMaintenanceProxy(clientId, api, params) {
+  return request({
+    url: '/erp/cloud-clients/maintenance/proxy',
+    method: 'post',
+    params: Object.assign({ id: clientId, api }, params || {}),
+    timeout: 180000
+  })
+}
+
 // ===== 云游戏客户端包制品库（旧端点兼容） =====
 
 export function listCloudPackages() {

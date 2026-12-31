@@ -140,6 +140,15 @@ public final class WebGame extends JavaPlugin implements Listener {
             t.printStackTrace();
         }
 
+        // 云机 agent HTTPS 的证书策略统一复用 cloud.probe.*（CloudTlsConfig），
+        // 避免 HttpControlTransport / CloudAgentUploader 各写一套 trust-all。
+        try {
+            com.github.cocosoys.mc.webgame.cloud.HttpControlTransport.setDefaultTlsConfig(
+                    com.github.cocosoys.mc.webgame.spring.support.CloudTlsConfig.from(this));
+        } catch (Throwable t) {
+            getLogger().warning("初始化云机 agent TLS 策略失败：" + t.getMessage());
+        }
+
         // 统一制品库必须先于设备表构造：云设备与 Eagler 条目都要按 packageId 解析版本信息
         try {
             clientPackageService = new ClientPackageServiceImpl(this);

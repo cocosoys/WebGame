@@ -183,9 +183,10 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                 }
                 if (p.isCloud() && body.containsKey("targetDir")) {
                     String targetDir = str(body.get("targetDir")).trim();
-                    if (!targetDir.isEmpty()) {
-                        p.setTargetDir(validateTargetDir(targetDir));
+                    if (targetDir.isEmpty()) {
+                        return AjaxResult.error("解包目录为必填项，请按客户端 zip 内 versions/<版本目录>/ 的名称填写");
                     }
+                    p.setTargetDir(validateTargetDir(targetDir));
                 }
                 if (p.isJava()) {
                     if (body.containsKey("javaMajor")) {
@@ -365,13 +366,13 @@ public class ClientPackageServiceImpl implements ClientPackageService {
             String targetDir = str(body == null ? null : body.get("targetDir")).trim();
             int javaMajor = 0;
             if (ClientPackage.TYPE_CLOUD.equals(type)) {
-                if (version.isEmpty()) {
-                    version = targetDir.isEmpty() ? DEFAULT_TARGET_DIR : targetDir;
-                }
                 if (targetDir.isEmpty()) {
-                    targetDir = version;
+                    return AjaxResult.error("解包目录为必填项，请按客户端 zip 内 versions/<版本目录>/ 的名称填写");
                 }
                 targetDir = validateTargetDir(targetDir);
+                if (version.isEmpty()) {
+                    version = targetDir;
+                }
             } else if (ClientPackage.TYPE_JAVA.equals(type)) {
                 javaMajor = toInt(body == null ? null : body.get("javaMajor"), 0);
                 if (javaMajor < 5 || javaMajor > 100) {
@@ -458,7 +459,7 @@ public class ClientPackageServiceImpl implements ClientPackageService {
             String sha = sha256(session.part);
             long uploadedSize = session.part.length();
             if (ClientPackage.TYPE_CLOUD.equals(session.type)) {
-                int files = validateCloudZip(session.part);
+                int files = validateCloudZip(session.part, session.targetDir);
                 ClientPackage p = new ClientPackage();
                 p.setType(ClientPackage.TYPE_CLOUD);
                 p.setName(session.name);
@@ -626,7 +627,7 @@ public class ClientPackageServiceImpl implements ClientPackageService {
             if (ClientPackage.TYPE_CLOUD.equals(type)) {
                 String target = str(body == null ? null : body.get("targetDir")).trim();
                 if (target.isEmpty()) {
-                    target = DEFAULT_TARGET_DIR;
+                    return AjaxResult.error("解包目录为必填项，请按制品 zip 内 versions/<版本目录>/ 的名称填写");
                 }
                 if (!isSafeDirName(target)) {
                     return AjaxResult.error("解包目录只允许字母、数字、点、下划线和横线（1-64 位）");
@@ -1582,12 +1583,17 @@ public class ClientPackageServiceImpl implements ClientPackageService {
         }
     }
 
-    /** 云游戏 zip：根目录或唯一一层子目录里必须有 mods/versions。 */
-    private static int validateCloudZip(File zip) throws Exception {
+    /**
+     * 云游戏 zip：根目录或唯一一层子目录里必须有 mods/versions，
+     * 且必须包含与申报解包目录一致的 versions/&lt;targetDir&gt;/&lt;targetDir&gt;.json，
+     * 否则云机启动时会找不到版本 JSON（表现为 stream-server 409）。
+     */
+    private static int validateCloudZip(File zip, String targetDir) throws Exception {
         try (ZipFile zf = new ZipFile(zip)) {
             boolean mods = false;
             boolean versions = false;
             int count = 0;
+            java.util.Set<String> versionDirs = new java.util.TreeSet<>();
             Enumeration<? extends ZipEntry> en = zf.entries();
             while (en.hasMoreElements()) {
                 ZipEntry e = en.nextElement();
@@ -1602,9 +1608,32 @@ public class ClientPackageServiceImpl implements ClientPackageService {
                 if (n.startsWith("versions/") || n.contains("/versions/")) {
                     versions = true;
                 }
+                String[] parts = n.split("/");
+                String dirVersion = "";
+                String fileName = "";
+                if (parts.length == 3 && "versions".equals(parts[0])) {
+                    dirVersion = parts[1];
+                    fileName = parts[2];
+                } else if (parts.length == 4 && "versions".equals(parts[1])) {
+                    dirVersion = parts[2];
+                    fileName = parts[3];
+                }
+                if (!dirVersion.isEmpty() && fileName.equals(dirVersion + ".json")
+                        && dirVersion.matches("[A-Za-z0-9._-]{1,64}")) {
+                    versionDirs.add(dirVersion);
+                }
             }
             if (!mods && !versions) {
                 throw new IllegalArgumentException("zip 里找不到 mods/ 或 versions/，不像 Minecraft 客户端目录");
+            }
+            if (versionDirs.isEmpty()) {
+                throw new IllegalArgumentException("zip 内未找到 versions/<版本目录>/<版本目录>.json，"
+                        + "不是可启动的 Minecraft 客户端目录，请检查压缩包是否缺少 versions 目录或打包层级过深");
+            }
+            if (targetDir == null || targetDir.trim().isEmpty() || !versionDirs.contains(targetDir.trim())) {
+                throw new IllegalArgumentException("解包目录与压缩包内容不匹配：zip 内 versions/ 下发现 "
+                        + String.join("、", versionDirs) + "，没有「" + (targetDir == null ? "" : targetDir.trim())
+                        + "」。请从发现的版本中选择，或重新打包正确的客户端");
             }
             return count;
         }

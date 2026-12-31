@@ -232,6 +232,12 @@
               <el-button
                 type="text"
                 size="mini"
+                :disabled="!scope.row.address"
+                @click="handleMore('maintenance', scope.row)"
+              >网页维护</el-button>
+              <el-button
+                type="text"
+                size="mini"
                 :disabled="!scope.row.busy && !scope.row.endUnconfirmed"
                 @click="handleMore('forceEnd', scope.row)"
               >强制结束</el-button>
@@ -771,6 +777,88 @@
         <el-button size="small" @click="machineConfigVisible = false">关闭</el-button>
       </span>
     </el-dialog>
+
+    <el-dialog
+      :title="'网页维护 · ' + maintClientName"
+      :visible.sync="maintVisible"
+      width="980px"
+      :close-on-click-modal="false"
+      @closed="closeMaintenance"
+    >
+      <div class="mc-bar">
+        <span class="mc-source">云机 agent：{{ maintBase || '—' }}</span>
+        <el-button size="mini" type="primary" plain :loading="maintLinkLoading" @click="openMaintenancePage">在新标签打开维护页</el-button>
+        <el-button size="mini" style="float: right" :loading="maintLoading" @click="refreshMaintenance">刷新</el-button>
+      </div>
+      <el-tabs v-model="maintTab" @tab-click="onMaintTabClick">
+        <el-tab-pane label="概览与服务" name="overview">
+          <div class="maint-actions">
+            <el-button size="mini" type="success" :disabled="maintBusy" @click="maintService('start')">启动服务</el-button>
+            <el-button size="mini" type="warning" :disabled="maintBusy" @click="maintService('restart')">重启服务</el-button>
+            <el-button size="mini" type="danger" :disabled="maintBusy" @click="maintService('stop')">停止服务</el-button>
+            <el-button size="mini" :disabled="maintBusy" @click="maintUnbind">解绑</el-button>
+            <el-button size="mini" type="danger" plain :disabled="maintBusy" @click="maintClearEnv">清理运行环境</el-button>
+          </div>
+          <pre class="maint-pre">{{ maintPretty(maintOverview) }}</pre>
+          <pre v-if="maintActionOut" class="maint-pre">{{ maintActionOut }}</pre>
+        </el-tab-pane>
+        <el-tab-pane label="配置" name="config">
+          <div class="maint-actions">
+            <el-button size="mini" :loading="maintLoading" @click="loadMaintConfig">重新读取</el-button>
+          </div>
+          <el-table :data="maintConfigRows" size="mini" border max-height="380">
+            <el-table-column prop="name" label="参数" width="200" />
+            <el-table-column label="当前值" min-width="200">
+              <template slot-scope="scope"><span class="mc-mono">{{ scope.row.value }}</span></template>
+            </el-table-column>
+            <el-table-column label="新值" width="220">
+              <template slot-scope="scope">
+                <el-input v-model="scope.row.edit" size="mini" :placeholder="scope.row.value" />
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="70" align="center">
+              <template slot-scope="scope">
+                <el-button
+                  type="text"
+                  size="mini"
+                  :disabled="maintBusy || scope.row.edit === scope.row.value"
+                  @click="saveMaintConfig(scope.row)"
+                >保存</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <pre v-if="maintActionOut" class="maint-pre">{{ maintActionOut }}</pre>
+        </el-tab-pane>
+        <el-tab-pane label="日志" name="logs">
+          <div class="maint-actions">
+            <el-select v-model="maintLogName" size="mini" style="width: 220px" placeholder="日志文件">
+              <el-option v-for="f in maintLogFiles" :key="f" :label="f" :value="f" />
+            </el-select>
+            <el-input v-model.number="maintLogLines" size="mini" style="width: 100px" placeholder="行数" />
+            <el-button size="mini" :loading="maintLoading" @click="loadMaintLogs">读取日志</el-button>
+            <el-button size="mini" :disabled="!maintLogText" @click="downloadMaintText(maintLogName || 'agent.log', maintLogText)">下载</el-button>
+          </div>
+          <pre class="maint-pre">{{ maintLogText || '（暂无日志）' }}</pre>
+        </el-tab-pane>
+        <el-tab-pane label="诊断与更新" name="ops">
+          <div class="maint-actions">
+            <el-button size="mini" :disabled="maintBusy" @click="maintDiagnose">运行诊断</el-button>
+            <el-button size="mini" :disabled="maintBusy" @click="maintUpdateCheck">检查更新</el-button>
+            <el-button size="mini" type="warning" :disabled="maintBusy" @click="maintUpdateApply">应用更新</el-button>
+          </div>
+          <pre class="maint-pre">{{ maintOpsOut || '（尚未执行）' }}</pre>
+        </el-tab-pane>
+        <el-tab-pane label="审计" name="audit">
+          <div class="maint-actions">
+            <el-button size="mini" :loading="maintLoading" @click="loadMaintAudit">读取审计</el-button>
+          </div>
+          <pre class="maint-pre">{{ maintAuditText || '（暂无审计记录）' }}</pre>
+        </el-tab-pane>
+      </el-tabs>
+      <span slot="footer">
+        <el-button size="small" @click="maintVisible = false">关闭</el-button>
+      </span>
+    </el-dialog>
   </div>
 </template>
 
@@ -808,7 +896,9 @@ import {
   deployCloudRuntimeJava,
   getCloudRuntimeJavaStatus,
   getCloudMachineConfig,
-  setCloudMachineConfig
+  setCloudMachineConfig,
+  getCloudMaintenanceLink,
+  cloudMaintenanceProxy
 } from '@/api/erp'
 import Sortable from 'sortablejs'
 
@@ -956,6 +1046,24 @@ export default {
       machineConfigSource: '',
       machineConfigRestart: false,
       machineConfigRows: [],
+      /** #10 云机网页维护中心（ERP 代理 agent 8090 维护 API） */
+      maintVisible: false,
+      maintLoading: false,
+      maintLinkLoading: false,
+      maintBusy: false,
+      maintClientId: '',
+      maintClientName: '',
+      maintBase: '',
+      maintTab: 'overview',
+      maintOverview: null,
+      maintConfigRows: [],
+      maintLogName: 'agent.log',
+      maintLogLines: 200,
+      maintLogFiles: [],
+      maintLogText: '',
+      maintOpsOut: '',
+      maintAuditText: '',
+      maintActionOut: '',
       /** 绑定/下发后的短轮询定时器（见 startBindPoll / startUpdatePoll）。 */
       bindPollTimer: null,
       updatePollTimer: null
@@ -1470,6 +1578,7 @@ export default {
         case 'display': this.openDisplay(row); break
         case 'runtime': this.openRuntime(row); break
         case 'config': this.openMachineConfig(row); break
+        case 'maintenance': this.openMaintenance(row); break
         case 'forceEnd': this.handleForceEnd(row); break
         case 'restart': this.handleRestart(row); break
         case 'openPage': this.openPage(row); break
@@ -1864,6 +1973,252 @@ export default {
         this.machineConfigSavingKey = ''
       })
     },
+    // ===== #10 云机网页维护中心 =====
+    openMaintenance(row) {
+      this.maintClientId = row ? String(row.id) : ''
+      this.maintClientName = row ? (row.name || row.id) : ''
+      this.maintBase = ''
+      this.maintTab = 'overview'
+      this.maintOverview = null
+      this.maintConfigRows = []
+      this.maintLogName = 'agent.log'
+      this.maintLogFiles = ['agent.log', 'stream-server.log']
+      this.maintLogText = ''
+      this.maintOpsOut = ''
+      this.maintAuditText = ''
+      this.maintActionOut = ''
+      this.maintVisible = true
+      this.loadMaintenanceLink()
+      this.refreshMaintenance()
+    },
+    closeMaintenance() {
+      this.maintClientId = ''
+      this.maintOverview = null
+      this.maintConfigRows = []
+      this.maintLogText = ''
+      this.maintOpsOut = ''
+      this.maintAuditText = ''
+      this.maintActionOut = ''
+    },
+    loadMaintenanceLink() {
+      if (!this.maintClientId) return
+      this.maintLinkLoading = true
+      getCloudMaintenanceLink(this.maintClientId).then(res => {
+        const d = (res && res.data) || {}
+        this.maintBase = d.base || ''
+      }).catch(() => {}).finally(() => {
+        this.maintLinkLoading = false
+      })
+    },
+    openMaintenancePage() {
+      if (!this.maintClientId) return
+      this.maintLinkLoading = true
+      getCloudMaintenanceLink(this.maintClientId).then(res => {
+        const url = res && res.data && res.data.url
+        if (!url) {
+          this.$message.error('未生成维护页地址')
+          return
+        }
+        window.open(url, '_blank', 'noopener,noreferrer')
+      }).catch(() => {}).finally(() => {
+        this.maintLinkLoading = false
+      })
+    },
+    onMaintTabClick() {
+      if (!this.maintClientId) return
+      if (this.maintTab === 'config') this.loadMaintConfig()
+      else if (this.maintTab === 'logs') this.loadMaintLogs()
+      else if (this.maintTab === 'audit') this.loadMaintAudit()
+    },
+    callMaint(api, params) {
+      return cloudMaintenanceProxy(this.maintClientId, api, params).then(res => {
+        const raw = res && res.data
+        if (typeof raw === 'string') {
+          try {
+            return JSON.parse(raw)
+          } catch (e) {
+            return { ok: true, raw }
+          }
+        }
+        return raw || {}
+      })
+    },
+    maintPretty(v) {
+      if (v === null || v === undefined || v === '') return '（暂无数据）'
+      if (typeof v === 'string') return v
+      try {
+        return JSON.stringify(v, null, 2)
+      } catch (e) {
+        return String(v)
+      }
+    },
+    maintTextOf(parsed) {
+      if (!parsed) return ''
+      const parts = []
+      if (parsed.stdout) parts.push(parsed.stdout)
+      if (parsed.stderr) parts.push('[stderr]\n' + parsed.stderr)
+      if (!parts.length) return this.maintPretty(parsed)
+      return parts.join('\n')
+    },
+    refreshMaintenance() {
+      if (!this.maintClientId) return
+      this.maintLoading = true
+      this.callMaint('overview').then(data => {
+        this.maintOverview = data
+        const files = (data && data.overview && data.overview.logs && data.overview.logs.files) ||
+          (data && data.logs && data.logs.files) || []
+        if (Array.isArray(files) && files.length) {
+          const names = files.map(f => typeof f === 'string' ? f : (f.name || f.file)).filter(Boolean)
+          if (names.length) {
+            this.maintLogFiles = names
+            if (names.indexOf(this.maintLogName) === -1) this.maintLogName = names[0]
+          }
+        }
+        if (this.maintTab === 'config') this.loadMaintConfig()
+        if (this.maintTab === 'logs') this.loadMaintLogs()
+        if (this.maintTab === 'audit') this.loadMaintAudit()
+      }).catch(() => {}).finally(() => {
+        this.maintLoading = false
+      })
+    },
+    loadMaintConfig() {
+      this.maintLoading = true
+      this.callMaint('config').then(data => {
+        // agent 返回 {ok,exit,data:<stream-server config-get 的 JSON>}，
+        // 也兼容旧形状 {ok,config:{keys:[...]}}。
+        let cfg = (data && data.config) || (data && data.data) || {}
+        if (typeof cfg === 'string') {
+          try { cfg = JSON.parse(cfg) } catch (e) { cfg = {} }
+        }
+        if (Array.isArray(cfg)) {
+          rows = cfg.map(k => {
+            const v = k.value === null || k.value === undefined ? '' : String(k.value)
+            return { name: k.name, value: v, edit: v, secret: k.secret === true }
+          }).filter(r => !r.secret)
+        } else if (Array.isArray(cfg.keys)) {
+          rows = cfg.keys.map(k => {
+            const v = k.value === null || k.value === undefined ? '' : String(k.value)
+            return { name: k.name, value: v, edit: v, secret: k.secret === true }
+          }).filter(r => !r.secret)
+        } else if (cfg && typeof cfg === 'object') {
+          rows = Object.keys(cfg).filter(k => k !== 'source' && k !== 'restart_required').map(k => ({
+            name: k,
+            value: cfg[k] === null || cfg[k] === undefined ? '' : String(cfg[k]),
+            edit: cfg[k] === null || cfg[k] === undefined ? '' : String(cfg[k]),
+            secret: false
+          }))
+        }
+        this.maintConfigRows = rows
+        this.maintActionOut = ''
+      }).catch(() => {}).finally(() => {
+        this.maintLoading = false
+      })
+    },
+    saveMaintConfig(row) {
+      if (!row || this.maintBusy) return
+      this.maintBusy = true
+      this.callMaint('config/set', { name: row.name, value: row.edit }).then(data => {
+        this.maintActionOut = this.maintTextOf(data)
+        this.$message.success('已保存：' + row.name)
+        this.loadMaintConfig()
+      }).catch(() => {}).finally(() => {
+        this.maintBusy = false
+      })
+    },
+    loadMaintLogs() {
+      this.maintLoading = true
+      const lines = Number(this.maintLogLines) > 0 ? Number(this.maintLogLines) : 200
+      this.callMaint('logs', { name: this.maintLogName || 'agent.log', lines }).then(data => {
+        const files = (data && data.files) || []
+        if (Array.isArray(files) && files.length) this.maintLogFiles = files
+        this.maintLogText = (data && data.text) || (data && data.error) || ''
+      }).catch(() => {}).finally(() => {
+        this.maintLoading = false
+      })
+    },
+    downloadMaintText(name, text) {
+      const blob = new Blob([text || ''], { type: 'text/plain;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name || 'agent.log'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+    },
+    maintService(action) {
+      const label = action === 'start' ? '启动' : (action === 'stop' ? '停止' : '重启')
+      this.$confirm(`确认${label}云机上的 stream-server 服务？`, '服务控制', { type: 'warning' }).then(() => {
+        this.maintBusy = true
+        this.callMaint('service', { value: action }).then(data => {
+          this.maintActionOut = this.maintTextOf(data)
+          this.$message.success(`已执行：${label}服务`)
+          this.refreshMaintenance()
+        }).catch(() => {}).finally(() => {
+          this.maintBusy = false
+        })
+      }).catch(() => {})
+    },
+    maintUnbind() {
+      this.$confirm('解绑后该云机与当前服务器的绑定会解除，未配置显式令牌时维护页会重新开放。确认继续？', '解绑云机', { type: 'warning' }).then(() => {
+        this.maintBusy = true
+        this.callMaint('binding/unbind').then(data => {
+          this.maintActionOut = this.maintTextOf(data)
+          this.$message.success('已解绑')
+          this.refreshMaintenance()
+        }).catch(() => {}).finally(() => {
+          this.maintBusy = false
+        })
+      }).catch(() => {})
+    },
+    maintClearEnv() {
+      this.$confirm('将清理云机运行环境（saves 非 default 目录、非当前实例 json、session 文件；保留 clients 与 Java）。确认清理？', '清理运行环境', { type: 'warning' }).then(() => {
+        this.maintBusy = true
+        this.callMaint('env/clear').then(data => {
+          this.maintActionOut = this.maintTextOf(data)
+          this.$message.success('已清理运行环境')
+          this.refreshMaintenance()
+        }).catch(() => {}).finally(() => {
+          this.maintBusy = false
+        })
+      }).catch(() => {})
+    },
+    maintDiagnose() {
+      this.maintBusy = true
+      this.callMaint('diagnose').then(data => {
+        this.maintOpsOut = this.maintTextOf(data)
+      }).catch(() => {}).finally(() => {
+        this.maintBusy = false
+      })
+    },
+    maintUpdateCheck() {
+      this.maintBusy = true
+      this.callMaint('update/check').then(data => {
+        this.maintOpsOut = this.maintTextOf(data)
+      }).catch(() => {}).finally(() => {
+        this.maintBusy = false
+      })
+    },
+    maintUpdateApply() {
+      this.$confirm('确认在云机上应用可用更新？更新过程中 stream-server 可能重启。', '应用更新', { type: 'warning' }).then(() => {
+        this.maintBusy = true
+        this.callMaint('update/apply').then(data => {
+          this.maintOpsOut = this.maintTextOf(data)
+          this.$message.success('更新指令已执行')
+        }).catch(() => {}).finally(() => {
+          this.maintBusy = false
+        })
+      }).catch(() => {})
+    },
+    loadMaintAudit() {
+      this.maintLoading = true
+      this.callMaint('audit').then(data => {
+        this.maintAuditText = (data && data.text) || this.maintPretty(data)
+      }).catch(() => {}).finally(() => {
+        this.maintLoading = false
+      })
+    },
     openPush(row) {
       this.pushTarget = row
       // 不预选任何包：下发哪个版本由管理员在弹窗里显式选择。
@@ -2201,5 +2556,25 @@ export default {
 .more-actions .el-button {
   margin: 0;
   padding: 4px 0;
+}
+.maint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.maint-pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 430px;
+  overflow: auto;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

@@ -201,11 +201,40 @@
           <el-input v-model="form.name" :placeholder="form.type === 'java' ? '例如 Temurin JDK 21' : '例如 1.12.2 整合包 / 1.8.9 Eagler'" />
         </el-form-item>
         <el-form-item label="版本">
-          <el-input v-model="form.version" :placeholder="form.type === 'java' ? ('留空默认 JDK ' + form.javaMajor) : '留空 = 由上游内容自动派生（直链推荐留空）'" />
+          <el-input v-model="form.version" :placeholder="form.type === 'java' ? ('留空默认 JDK ' + form.javaMajor) : (form.type === 'cloud' && form.cloudSource === 'file' ? '留空默认等于解包目录；也可自定义显示版本' : '留空 = 由上游内容自动派生（直链推荐留空）')" />
         </el-form-item>
-        <el-form-item v-if="form.type === 'cloud'" label="解包目录">
-          <el-input v-model="form.targetDir" placeholder="例如 1.12.2-Forge_14.23.5.2864" />
-          <div class="el-upload__tip">首次下载后按 zip 实际布局校正；填错也能用。</div>
+        <el-form-item v-if="form.type === 'cloud'" label="解包目录" required>
+          <el-autocomplete
+            v-if="form.cloudSource === 'file'"
+            v-model="form.targetDir"
+            :disabled="uploading"
+            :fetch-suggestions="queryTargetDirSuggestions"
+            clearable
+            placeholder="选择 zip 内发现的版本目录，或直接输入（必填）"
+            style="width: 100%"
+          />
+          <el-input
+            v-else
+            v-model="form.targetDir"
+            :disabled="uploading"
+            placeholder="例如 1.12.2-Forge_14.23.5.2864（必填）"
+          />
+          <div class="el-upload__tip" style="line-height: 1.7; margin-top: 4px">
+            解包目录是云机落盘客户端时使用的目录名，也是启动时读取的版本名：zip 解压后会放到
+            <code>&lt;云机安装根&gt;\games\clients\&lt;解包目录&gt;</code>，并作为
+            <code>game.version</code> 启动。它必须与压缩包内
+            <code>versions\&lt;解包目录&gt;\&lt;解包目录&gt;.json</code> 的目录名完全一致
+            （例如 <code>1.12.2-Forge_14.23.5.2864</code>，不能填成原版 <code>1.12.2</code>）。
+            填错会导致云机找不到版本 JSON、进服时报 409。
+          </div>
+          <div v-if="form.cloudSource === 'file'" class="el-upload__tip" style="line-height: 1.6; margin-top: 4px">
+            <span v-if="scanningVersions">正在读取压缩包 versions/ 目录…</span>
+            <span v-else-if="versionScanMessage">{{ versionScanMessage }}</span>
+            <span v-else>选择客户端 zip 后，会自动扫描压缩包内 versions/&lt;版本目录&gt; 供选择；也可以不选，直接手动输入。</span>
+          </div>
+          <div v-else class="el-upload__tip" style="line-height: 1.6; margin-top: 4px">
+            直链无法在上传前扫描 zip 内容，请按压缩包实际的 versions/&lt;版本目录&gt; 名称填写（必填）。
+          </div>
         </el-form-item>
         <el-form-item v-if="form.type === 'java'" label="云机安装位置">
           <span style="font-size: 12px; color: #606266">&lt;安装根&gt;\resources\java\jdk-{{ form.javaMajor }}</span>
@@ -220,7 +249,7 @@
       </el-form>
       <span slot="footer">
         <el-button size="small" :disabled="uploading" @click="uploadVisible = false">取消</el-button>
-        <el-button type="primary" size="small" :loading="uploading" @click="startUpload">
+        <el-button type="primary" size="small" :loading="uploading" :disabled="!uploading && scanningVersions" @click="startUpload">
           {{ isExternal ? (form.type === 'cloud' || form.type === 'java' ? '登记直链' : '登记外链') : (form.type === 'java' ? '上传 Java 运行时' : '开始上传') }}
         </el-button>
       </span>
@@ -243,8 +272,12 @@
         </el-form-item>
         <el-form-item label="名称"><el-input v-model="editForm.name" /></el-form-item>
         <el-form-item label="版本"><el-input v-model="editForm.version" /></el-form-item>
-        <el-form-item v-if="editForm.type === 'cloud'" label="解包目录">
-          <el-input v-model="editForm.targetDir" />
+        <el-form-item v-if="editForm.type === 'cloud'" label="解包目录" required>
+          <el-input v-model="editForm.targetDir" placeholder="例如 1.12.2-Forge_14.23.5.2864（必填）" />
+          <div class="el-upload__tip" style="line-height: 1.7; margin-top: 4px">
+            必须与客户端 zip 内 <code>versions\&lt;目录名&gt;\&lt;目录名&gt;.json</code> 的目录名一致；
+            云机按该目录启动客户端，填错会导致会话准备时报 409。只能包含字母、数字、点、下划线和短横线（1-64 位）。
+          </div>
         </el-form-item>
         <el-form-item v-if="editForm.source === 'external'" label="直链地址">
           <el-input v-model="editForm.externalUrl" placeholder="换链接等于换制品，会重新探测并派生新版本号" />
@@ -280,8 +313,7 @@ import {
   probeClientPackage,
   refreshClientPackageFeed
 } from '@/api/erp'
-
-const DEFAULT_TARGET = '1.12.2-Forge_14.23.5.2864'
+import { scanZipVersionDirs } from '@/utils/zipVersions'
 
 export default {
   name: 'WebGameClientCenterPackages',
@@ -299,6 +331,11 @@ export default {
       uploadPercent: 0,
       uploadStatus: '',
       uploadId: '',
+      scanningVersions: false,
+      versionCandidates: [],
+      versionScanMessage: '',
+      scanSeq: 0,
+      lastAutoTargetDir: '',
       form: this.emptyForm(),
       editForm: {}
     }
@@ -318,7 +355,7 @@ export default {
       }
       return this.form.type === 'eagler'
         ? '支持单个 .html/.htm，或包含入口的 .zip；zip 会优先识别 index.html。'
-        : '整份 .minecraft 的 .zip，根目录或唯一一层子目录含 mods/ 或 versions/。'
+        : '整份 .minecraft 的 .zip：根目录或唯一一层子目录含 versions/<版本目录>/<版本目录>.json（Forge 包还需 mods/）。'
     },
     isExternal() {
       if (this.form.type === 'java') return this.form.javaSource === 'link'
@@ -345,7 +382,7 @@ export default {
         sha256: '',
         name: '',
         version: '',
-        targetDir: DEFAULT_TARGET,
+        targetDir: '',
         externalUrl: '',
         feedUrl: '',
         notes: ''
@@ -367,47 +404,107 @@ export default {
       this.uploadPercent = 0
       this.uploadStatus = ''
       this.uploading = false
+      this.resetVersionScan()
       this.uploadVisible = true
       this.$nextTick(() => { if (this.$refs.upload) this.$refs.upload.clearFiles() })
     },
     onTypeChange() {
       this.uploadFile = null
       this.fileList = []
-      if (this.form.type === 'cloud') {
-        this.form.eaglerSource = 'file'
-        this.form.version = this.form.version || DEFAULT_TARGET
-        this.form.targetDir = this.form.targetDir || DEFAULT_TARGET
-      } else if (this.form.type === 'java') {
-        this.form.version = ''
-      } else {
-        this.form.version = ''
-      }
+      this.form.version = ''
+      this.form.targetDir = ''
+      this.resetVersionScan()
       this.$nextTick(() => { if (this.$refs.upload) this.$refs.upload.clearFiles() })
     },
     onCloudSourceChange() {
       this.uploadFile = null
       this.fileList = []
-      if (this.form.cloudSource === 'link') {
-        // 直链的版本号由上游 Last-Modified/大小派生，留空让服务端自己算
-        this.form.version = ''
-      } else {
-        this.form.version = this.form.version || DEFAULT_TARGET
-      }
+      this.form.version = ''
+      this.form.targetDir = ''
+      this.resetVersionScan()
       this.$nextTick(() => { if (this.$refs.upload) this.$refs.upload.clearFiles() })
     },
     onEaglerSourceChange() {
       this.uploadFile = null
       this.fileList = []
+      this.resetVersionScan()
       this.$nextTick(() => { if (this.$refs.upload) this.$refs.upload.clearFiles() })
     },
     onFileChange(file, fileList) {
       this.uploadFile = file.raw
       this.fileList = fileList.slice(-1)
       if (!this.form.name) this.form.name = file.name.replace(/\.(zip|html?|htm)$/i, '')
+      if (this.form.type === 'cloud' && this.form.cloudSource === 'file') {
+        if (this.form.targetDir && this.form.targetDir === this.lastAutoTargetDir) {
+          this.form.targetDir = ''
+          this.lastAutoTargetDir = ''
+        }
+        this.scanCloudZipVersions(file.raw)
+      }
     },
     onFileRemove() {
       this.uploadFile = null
       this.fileList = []
+      this.resetVersionScan()
+    },
+    resetVersionScan() {
+      this.scanSeq += 1
+      this.scanningVersions = false
+      this.versionCandidates = []
+      this.versionScanMessage = ''
+      this.lastAutoTargetDir = ''
+    },
+    scanCloudZipVersions(file) {
+      const seq = ++this.scanSeq
+      this.scanningVersions = true
+      this.versionCandidates = []
+      this.versionScanMessage = ''
+      if (!file || !/\.zip$/i.test(file.name || '')) {
+        this.scanningVersions = false
+        this.versionScanMessage = '当前文件不是 .zip，无法自动识别版本目录，请手动输入解包目录。'
+        return
+      }
+      scanZipVersionDirs(file).then(list => {
+        if (seq !== this.scanSeq) return
+        this.versionCandidates = list
+        const current = (this.form.targetDir || '').trim()
+        if (list.length === 1) {
+          if (!current) {
+            this.form.targetDir = list[0]
+            this.lastAutoTargetDir = list[0]
+            this.versionScanMessage = `已从压缩包识别到 versions/${list[0]}/，已自动填入解包目录；如与实际布局不同可手动修改。`
+          } else if (current === list[0]) {
+            this.versionScanMessage = `已确认解包目录与压缩包内 versions/${list[0]}/ 一致。`
+          } else {
+            this.versionScanMessage = `压缩包内只发现 versions/${list[0]}/，当前填写的「${current}」与它不一致，请核对或改为 ${list[0]}。`
+          }
+        } else if (list.length > 1) {
+          this.versionScanMessage = `已从压缩包发现 ${list.length} 个 versions/ 下的版本目录（${list.join('、')}），请选择本次要启动的版本，或直接输入。`
+        } else {
+          this.versionScanMessage = '未在压缩包中发现 versions/<版本目录>/<版本目录>.json；请确认压缩包结构，或手动输入解包目录。'
+        }
+      }).catch(err => {
+        if (seq !== this.scanSeq) return
+        this.versionCandidates = []
+        this.versionScanMessage = '自动扫描失败：' + ((err && err.message) || '无法读取 zip 中央目录') + '。请手动输入解包目录。'
+      }).finally(() => {
+        if (seq === this.scanSeq) this.scanningVersions = false
+      })
+    },
+    queryTargetDirSuggestions(queryString, cb) {
+      const q = (queryString || '').trim().toLowerCase()
+      const items = this.versionCandidates
+        .filter(v => !q || v.toLowerCase().includes(q))
+        .map(v => ({ value: v }))
+      cb(items)
+    },
+    validateTargetDirField(value) {
+      const v = (value || '').trim()
+      if (!v) return '解包目录为必填项，请选择或输入压缩包内 versions/ 下的版本目录'
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(v)) {
+        return '解包目录只能包含字母、数字、下划线、点、短横线（1-64 位）'
+      }
+      return ''
     },
     onUploadDialogClosed() {
       if (this.uploading && this.uploadId) {
@@ -422,9 +519,22 @@ export default {
         this.$message.warning(this.form.type === 'java' ? '请选择 JDK zip 文件' : '请选择客户端文件')
         return
       }
-      if (this.form.type === 'cloud' && !this.form.targetDir) {
-        this.$message.warning('解包目录不能为空')
-        return
+      if (this.form.type === 'cloud') {
+        if (this.scanningVersions) {
+          this.$message.warning('正在扫描压缩包版本目录，请稍候再上传')
+          return
+        }
+        const targetErr = this.validateTargetDirField(this.form.targetDir)
+        if (targetErr) {
+          this.$message.warning(targetErr)
+          return
+        }
+        this.form.targetDir = this.form.targetDir.trim()
+        if (this.form.cloudSource === 'file' && this.versionCandidates.length &&
+          !this.versionCandidates.includes(this.form.targetDir)) {
+          this.$message.warning(`解包目录「${this.form.targetDir}」不在压缩包发现的版本目录中（${this.versionCandidates.join('、')}），请重新选择或输入`)
+          return
+        }
       }
       if (this.form.type === 'java') {
         if (!/\.zip$/i.test(this.uploadFile.name)) {
@@ -496,6 +606,14 @@ export default {
       if (!this.form.externalUrl) {
         this.$message.warning(this.form.type === 'eagler' ? '请填写外链地址' : '请填写直链地址')
         return
+      }
+      if (this.form.type === 'cloud') {
+        const targetErr = this.validateTargetDirField(this.form.targetDir)
+        if (targetErr) {
+          this.$message.warning(targetErr)
+          return
+        }
+        this.form.targetDir = this.form.targetDir.trim()
       }
       if (this.form.type === 'java') {
         const jm = Number(this.form.javaMajor)
@@ -601,6 +719,14 @@ export default {
       this.editVisible = true
     },
     saveEdit() {
+      if (this.editForm.type === 'cloud') {
+        const targetErr = this.validateTargetDirField(this.editForm.targetDir)
+        if (targetErr) {
+          this.$message.warning(targetErr)
+          return
+        }
+        this.editForm.targetDir = this.editForm.targetDir.trim()
+      }
       this.saving = true
       const payload = {
         name: this.editForm.name,

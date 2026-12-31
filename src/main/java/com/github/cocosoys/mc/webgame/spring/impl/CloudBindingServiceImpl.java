@@ -388,7 +388,7 @@ public class CloudBindingServiceImpl implements CloudBindingService {
                     String pushBody = "{\"server\":\"" + Json.escapeFull(server) + "\",\"name\":\""
                             + Json.escapeFull(serverName()) + "\"}";
                     CloudControlClient.Result pushed = CloudControlClient.control(
-                            target.getAddress(), "binding/bind", pushBody, "", tlsConfig());
+                            target.getAddress(), "binding/bind", pushBody, target.getToken(), tlsConfig());
                     note = pushed.ok
                             ? "配置已下发云机，重启云机后生效"
                             : "配置已保存；推送云机失败（" + pushed.error + "），云机重建绑定时再拉";

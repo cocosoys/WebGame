@@ -854,12 +854,7 @@ public class CloudRuntimeServiceImpl implements CloudRuntimeService {
     }
 
     private DeviceEndpoint endpointOf(CloudClient c) {
-        int port = 8090;
-        try {
-            port = plugin.getConfig().getInt("cloud.session-agent-port", 8090);
-        } catch (Throwable ignored) {
-        }
-        return DeviceEndpoint.control(c.getIp(), port);
+        return com.github.cocosoys.mc.webgame.cloud.AgentEndpoints.control(plugin, c);
     }
 
     private static List<String> defaultGameArgs(String mcVersion, String gameTarget) {
